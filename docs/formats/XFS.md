@@ -28,6 +28,7 @@ XFS 由 BSD-2-Clause 的纯 Rust `xfs-fuse`（xfuse）本地 fork 读取，没�
 | real-time 文件 | 明确拒绝正文，不从 data device 错读 | metadata 可浏览；没有独立的 real-time 设备读取 |
 | NEEDSREPAIR / METADIR / ZONED / ZONE_GAPS / 未知 incompat | 打开时统一报错 | 不把不支持布局当成已支持 |
 | reflink/rmap/finobt 等只读兼容位 | 保留 feature words，按已提交 inode map 只读 | 没有共享块引用计数/反向映射审计或 log replay |
+| inode B+ 树 | 按分配组列出 inode chunk、空闲位与稀疏 chunk 的空洞；块很大的 E01 中建立卷索引前据此按镜像顺序预读 inode 与目录块 | V4/V5、两层、多分配组、稀疏、空分配组与损坏的合成卷；浏览与读取不依赖它，读不出的分配组只是不预读 |
 | 删除与孤儿恢复 | 不提供删除项 / 孤儿扫描或日志恢复 | libfsxfs 公开 API 也没有完整的 undelete 接口；空闲结构不当作恢复文件 |
 
 公开的“格式支持”表示实现可读取相应布局，不代表对所有历史版本、mkfs 选项或损坏场景完成了真实检材验证。
@@ -104,9 +105,12 @@ XFS 由 BSD-2-Clause 的纯 Rust `xfs-fuse`（xfuse）本地 fork 读取，没�
 - `logical.rs`：extent list/B-tree 的统一校验、循环/层级/计数限制及 exact reads；只缓存一个当前文件计划。
 - `directory.rs` / `legacy_dir.rs`：v2/v3 数据枚举与 v1 目录；路径解析用的目录缓存最多 32 个目录、250000 个条目，淘汰最久未用的一个，解析经过的上级目录因此一直留在缓存里。应用列目录用 `Volume::read_directory`，结果不进缓存。
 - `checked.rs`：V5 元数据块与 inode 的 CRC32C 用 `crc32c` 计算，有 CPU 指令时用指令。
+- `inobt.rs`：`Volume::group_inode_chunks` 读一个分配组的 AGI 与 inode B+ 树（V4 `IABT`、V5 `IAB3`），按 inode 号顺序（也就是在卷上的先后）列出 inode chunk，稀疏 chunk 按 hole mask 去掉空洞；校验 magic、版本、分配组号与长度、层数（至多 16）、V5 CRC / UUID / 块地址 / owner、指针落在分配组头部之后且不出分配组、键与记录的顺序、子块首键等于父节点的键、同一块不到达两次，以及记录的 inode 数与空闲数和掩码一致。不读 free inode B+ 树（finobt）。
+- `listing.rs`：`listing_extents` 只凭 inode 的字节给出列目录或读符号链接时要读的 extent（目录数据块，不含 leaf 与 free 索引块；链接目标块），不校验 CRC，说不通的记录使结果为空；数据在 inode 内或数据 fork 是 B+ 树时不给。只用于预读。
 - `attributes.rs`：内联、leaf/node/bmap、remote、精确名字与 payload 来源；单值 64 KiB、集合 64 MiB，node 遍历最多 65536 块。
 - `symlink_extent.rs`：按 inode 逻辑长度解码 target，V5 每块 offset/address/owner/UUID/CRC 校验。
 - `core/filesystem/volumes/xfs.rs` 与 `fs_dispatch.rs`：raw node ID、可寻址读取、时间/链接/来源映射；原证据及分区身份不变。
+- `core/filesystem/volumes/xfs/read_ahead.rs`：`XfsVolume::inode_spans` 把一个分配组中正在使用的 inode 与它们列目录时要读的块映射到镜像（经过 LVM 布局）；建立卷索引前，`volume_snapshot/read_ahead.rs` 在块大于 64 KiB 的 E01 中据此预读，见[架构文档](../ARCHITECTURE.md#卷索引)。
 
 Bmap 深度最多 32，遍历最多 1000000 个块、4000000 个 extent；目录底层最多 100000 个条目，应用单次 listing 上限 50000。
 达到限制会失败；没有将截断目录伪装成全目录。根 inode 打开时必须可解析，但后续目录项指向损坏 inode 仍按既有取证遍历规则记录日志并跳过。
@@ -121,8 +125,10 @@ just test xfs --lib
 
 合成回归覆盖格式 1–5、signed / ns / BIGTIME、64 位计数、metadata UUID、多卷上下文、内联 / 外置链接、
 目录 inline / leaf / node / data / block、属性 shortform / leaf / node / bmap / remote、哈希碰撞与 namespace、
-extent 空洞 / unwritten / 跨叶 / EOF、CRC / owner / address / 范围错误、源短读与原镜像 / LVM payload 来源；
-应用层 XFS 回归另覆盖直接与会话范围读取以及跨 segment 的来源映射。
+extent 空洞 / unwritten / 跨叶 / EOF、CRC / owner / address / 范围错误、源短读与原镜像 / LVM payload 来源、
+inode B+ 树（V4 / V5、两层节点、两个分配组、稀疏 chunk、空分配组与各类损坏）及列目录 extent（数据区截止、unwritten、
+64 位 extent 计数与损坏）；应用层 XFS 回归另覆盖直接与会话范围读取、跨 segment 的来源映射，以及 inode 与目录块
+跨 segment 映射到镜像。
 固定应用夹具的来源、SHA-256 和重建脚本见 [test_data](../../src-tauri/vendor/xfs-fuse/test_data/README.md)。
 
 `LOVELYCARVE_XFS_TEST` / `LOVELYCARVE_XFS_LVM_TEST` 是可选的外部检材回归，未设置时测试提前返回，不代表检材读取已验证。

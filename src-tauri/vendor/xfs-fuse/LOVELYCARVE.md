@@ -25,5 +25,14 @@ directory cache evicts the least recently used directory instead of the oldest,
 so path lookups keep the directories above their target; `read_directory` lists
 a directory without caching it; name validation borrows the names; an inode is
 read into a stack buffer.
+Reading a volume's metadata ahead of a walk: `inobt.rs` walks each allocation
+group's AGI and inode B+tree (`Volume::group_inode_chunks`, V4 `IABT` and V5
+`IAB3` with CRC, owner, block address and UUID checks) and lists its inode
+chunks in inode order with the free mask and, for sparse chunks, the holes; it
+fails on keys out of order, a block reached twice, a pointer outside the group
+or counts that disagree with the masks. `listing.rs` (`listing_extents`) gives,
+from an inode's bytes alone, the extents that listing a directory or reading a
+symbolic link reads. The superblock keeps `sb_sectsize` and the sparse-inode
+feature for them. Browsing and reading do not depend on either.
 Full 82-function mapping, host integration and unverified real-image/oracle limits:
 [docs/formats/XFS.md](../../../docs/formats/XFS.md).

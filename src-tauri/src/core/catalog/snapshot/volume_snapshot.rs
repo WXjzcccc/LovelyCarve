@@ -269,6 +269,7 @@ mod build;
 pub use build::walk_volume;
 mod listing;
 mod ntfs_tree;
+mod read_ahead;
 #[cfg(test)]
 use ntfs_tree::*;
 

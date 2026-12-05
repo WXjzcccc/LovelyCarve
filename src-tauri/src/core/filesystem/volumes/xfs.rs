@@ -38,6 +38,8 @@ use crate::core::filesystem::tree::fs_tree::{
 };
 use crate::core::filesystem::volumes::lvm::{physical_runs, read_backing_into, LvmVolume};
 
+mod read_ahead;
+pub use read_ahead::InodeSpans;
 mod text;
 use text::{decode_hex_path, push_hex, raw_time_to_rfc3339};
 
@@ -49,7 +51,7 @@ const STREAM_FLOOR: usize = 64 * 1024;
 /// added later.
 const MAX_CHILDREN_PER_DIR: usize = 50_000;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XfsSource {
     Partition(u8),
     Lvm { part_id: u8, lv_index: usize },

@@ -1,6 +1,7 @@
 //! Walking a volume: every file and directory, handed to a [`RowSink`].
 use super::listing::with_listings;
 use super::ntfs_tree::walk_ntfs_volume;
+use super::read_ahead::read_metadata_ahead;
 use super::*;
 use crate::core::common::error::Failure;
 use crate::core::filesystem::evidence_session::EvidenceSession;
@@ -152,6 +153,10 @@ pub fn walk_volume(
         }
     }
 
+    // Where that saves decoding, the inodes and directory blocks of XFS
+    // volumes are read first, in the order they lie in the image; the walk
+    // reads the same either way.
+    read_metadata_ahead(image, volume_key, cancel);
     with_listings(image, volume_key, |list| {
         walk_directories(volume_key, list, sink, max_entries, cancel, on_progress)
     })

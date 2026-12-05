@@ -158,15 +158,10 @@ impl DiskImage {
         let mut filled = 0usize;
         let mut block = start - (start % CACHE_BLOCK);
         while block < end {
-            let block_len = CACHE_BLOCK.min(image_len - block) as usize;
             // Record fabricated zero spans on the miss owner only — they become
             // part of the cached block, so a later waiter/cache hit does not
             // re-observe (or double-record) them.
-            let (data, faults) = cache.get_or_insert_with(block, || {
-                let (data, faults) = self.source.read_range_traced(block, block_len)?;
-                let data: Arc<[u8]> = data.into();
-                Ok((data, faults))
-            })?;
+            let (data, faults) = cache.get_or_insert_with(block, || self.fetch_block(block))?;
             self.record_faults(faults);
             // Intersect [start,end) with this block [block, block+data.len()).
             let block_end = block + data.len() as u64;
@@ -187,6 +182,15 @@ impl DiskImage {
             block += CACHE_BLOCK;
         }
         Ok((start, filled))
+    }
+
+    /// The bytes of the located cache block at `block` as a miss reads them
+    /// from the source (shorter at the end of the image), with the spans the
+    /// backend had to fabricate.
+    pub(super) fn fetch_block(&self, block: u64) -> anyhow::Result<(Arc<[u8]>, Vec<BadRegion>)> {
+        let block_len = CACHE_BLOCK.min(self.source.len().saturating_sub(block)) as usize;
+        let (data, faults) = self.source.read_range_traced(block, block_len)?;
+        Ok((data.into(), faults))
     }
 
     /// Runs an operation while collecting source-read faults intersecting the

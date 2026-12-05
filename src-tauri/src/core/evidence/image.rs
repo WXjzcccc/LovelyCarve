@@ -393,6 +393,8 @@ mod nested_open;
 
 mod forced_raw;
 mod read;
+mod read_ahead;
+pub use read_ahead::{ReadAhead, ReadAheadItem};
 
 mod metadata;
 pub(crate) use metadata::find_partition;

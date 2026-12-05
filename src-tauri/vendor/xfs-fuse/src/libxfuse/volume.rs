@@ -38,8 +38,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::block_reader::BlockReader;
 use super::compat::{FileAttr, FileType, EIO, ENOENT};
-use super::definitions::XfsIno;
+use super::definitions::{XfsAgnumber, XfsIno};
 use super::dinode::Dinode;
+use super::inobt::InodeChunk;
 use super::sb::Sb;
 
 thread_local! {
@@ -410,6 +411,28 @@ impl<R: Read + Seek> Volume<R> {
                 })
                 .collect()
         })
+    }
+
+    /// Every inode chunk of the volume, as the inode B+trees of its allocation
+    /// groups list them: in inode order, which is the order the chunks lie in
+    /// on disk. Fails when a tree does not check out.
+    pub fn inode_chunks(&mut self) -> Result<Vec<InodeChunk>, i32> {
+        let mut chunks = Vec::new();
+        for group in 0..self.sb.sb_agcount {
+            chunks.extend(self.group_inode_chunks(group)?);
+        }
+        Ok(chunks)
+    }
+
+    /// The inode chunks of allocation group `group`, as its inode B+tree lists
+    /// them, in inode order. Fails when the group's AGI or tree does not check
+    /// out: a wrong magic, level, owner, address or checksum, a pointer
+    /// outside the group, keys out of order, a block reached twice, or a
+    /// record whose counts disagree with its masks.
+    pub fn group_inode_chunks(&mut self, group: XfsAgnumber) -> Result<Vec<InodeChunk>, i32> {
+        SUPERBLOCK.set(self.sb);
+        self.device.set_bufsize(self.sb.sb_blocksize as usize);
+        super::inobt::group_chunks(&mut self.device, &self.sb, group)
     }
 
     /// Borrow the parsed superblock (for callers that need to render volume

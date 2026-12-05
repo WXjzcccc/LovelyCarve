@@ -35,6 +35,7 @@ pub const XFS_DQUOT_MAGIC: u16 = 0x4451; // Quota Inodes
 pub const XFS_SYMLINK_MAGIC: u32 = 0x58534c4d; // Symbolic Links
 pub const XFS_ABTB_CRC_MAGIC: u32 = 0x41423342; // Free Space by Block B+tree
 pub const XFS_ABTC_CRC_MAGIC: u32 = 0x41423343; // Free Space by Size B+tree
+pub const XFS_IBT_MAGIC: u32 = 0x49414254; // Inode B+tree, V4
 pub const XFS_IBT_CRC_MAGIC: u32 = 0x49414233; // Inode B+tree
 pub const XFS_FIBT_CRC_MAGIC: u32 = 0x46494233; // Free Inode B+tree
 pub const XFS_BMAP_MAGIC: u32 = 0x424d4150; // B+Tree Extent List, V5

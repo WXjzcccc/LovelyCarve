@@ -130,10 +130,11 @@ impl SbFeaturesIncompat {
         self.contains(SbFeaturesIncompat::Ftype)
     }
 
-    // AFAICT, read-only implementations don't need to care.
-    //pub const fn sparse_inodes(&self) -> bool {
-    //    self.contains(SbFeaturesIncompat::SpInodes)
-    //}
+    /// Inode chunks may leave out groups of inodes; their inode B+tree records
+    /// then carry a hole mask.
+    pub const fn sparse_inodes(&self) -> bool {
+        self.contains(SbFeaturesIncompat::SpInodes)
+    }
 
     pub const fn meta_uuid(&self) -> bool {
         self.contains(SbFeaturesIncompat::MetaUuid)
@@ -197,7 +198,7 @@ pub struct Sb {
     // sb_rbmblocks: XfsExtlen,
     pub sb_logblocks: XfsExtlen,
     sb_versionnum: u16,
-    // sb_sectsize: u16,
+    pub sb_sectsize: u16,
     sb_inodesize: u16,
     // sb_inopblock: u16,
     pub label: [u8; 12],
@@ -355,6 +356,7 @@ impl Sb {
             sb_agcount: ag_count,
             sb_logblocks: u32be(&raw, 96)?,
             sb_versionnum: version,
+            sb_sectsize: sector_size as u16,
             sb_inodesize: inode_size,
             sb_blocklog: block_log,
             sb_inodelog: inode_log,
@@ -437,6 +439,11 @@ impl Sb {
     /// Given a realtime device file system block number, calculate its disk byte offset
     pub fn fsb_to_offset_rt(&self, fsbno: XfsFsblock) -> u64 {
         self.fsb_to_daddr_rt(fsbno) << Self::BBSHIFT
+    }
+
+    /// Do the inode B+trees record sparse inode chunks?
+    pub fn has_sparse_inodes(&self) -> bool {
+        self.sb_features_incompat.sparse_inodes()
     }
 
     /// Does this file system record file type in its directory inodes?

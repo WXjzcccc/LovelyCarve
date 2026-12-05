@@ -104,6 +104,11 @@ impl SharedBlockCache {
         }
     }
 
+    /// Blocks the cache holds at most.
+    pub(super) fn capacity(&self) -> usize {
+        self.state.lock().slots.len()
+    }
+
     pub(super) fn get_or_insert_with<F>(
         &self,
         block: u64,

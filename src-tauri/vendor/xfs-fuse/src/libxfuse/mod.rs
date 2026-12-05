@@ -52,7 +52,9 @@ pub mod volume;
 
 pub(crate) mod attributes;
 pub(crate) mod checked;
+pub(crate) mod inobt;
 pub(crate) mod legacy_dir;
+pub(crate) mod listing;
 pub(crate) mod logical;
 
 pub(crate) mod directory;

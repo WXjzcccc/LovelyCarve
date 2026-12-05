@@ -2,7 +2,9 @@
 use super::{
     compat::{EINVAL, EIO},
     da_btree::hashname,
-    volume::Volume,
+    inobt::InodeChunk,
+    listing::listing_extents,
+    volume::{Extent, Volume},
 };
 use crc::{Crc, CRC_32_ISCSI};
 use std::io::Cursor;
@@ -743,4 +745,425 @@ fn small_block_multiblock_symlink_offsets_are_logical() {
     checksum(&mut image[14 * 512..15 * 512], 12);
     let mut volume = Volume::open(Cursor::new(image)).unwrap();
     assert!(volume.readlink(18).is_err());
+}
+
+#[test]
+fn listing_extents_are_directory_data_and_link_blocks() {
+    for version in [4, 5] {
+        let mut image = fixture(version);
+        let base = core(version);
+        let leaf = 1u64 << (35 - 12);
+        // A directory with a data block, an unwritten one, one across the end
+        // of the data area and one past it.
+        let mut directory = inode(version, 21, 0x41ed, 2, BLOCK as u64, 4);
+        let records = [
+            extent(0, 13, 1, false),
+            extent(1, 14, 1, true),
+            extent(leaf - 1, 20, 2, false),
+            extent(leaf + 1, 22, 1, false),
+        ];
+        for (index, record) in records.iter().enumerate() {
+            directory[base + index * 16..base + (index + 1) * 16].copy_from_slice(record);
+        }
+        store(&mut image, 21, directory);
+        let mut link = inode(version, 18, 0xa1ff, 2, 600, 1);
+        link[base..base + 16].copy_from_slice(&extent(0, 15, 1, false));
+        store(&mut image, 18, link);
+        let volume = Volume::open(Cursor::new(image.clone())).unwrap();
+        let sb = *volume.superblock();
+        let raw = |image: &[u8], number: usize| image[number * 512..(number + 1) * 512].to_vec();
+        let block = |logical: u64, physical: u64| Extent {
+            logical_offset: logical * BLOCK as u64,
+            physical_offset: physical * BLOCK as u64,
+            length: BLOCK as u64,
+            unwritten: false,
+        };
+        assert_eq!(
+            listing_extents(&sb, &raw(&image, 21)),
+            vec![block(0, 13), block(leaf - 1, 20)],
+            "version {version}"
+        );
+        assert_eq!(listing_extents(&sb, &raw(&image, 18)), vec![block(0, 15)]);
+        // A file, a directory in its inode and a file with a B+tree list nothing.
+        for number in [16, 17, 19] {
+            assert_eq!(listing_extents(&sb, &raw(&image, number)), Vec::new());
+        }
+
+        // More records than the data fork holds, a block past the volume and a
+        // wrong magic.
+        for (offset, bytes) in [
+            (76, 1000u32.to_be_bytes().to_vec()),
+            (base, extent(0, 40, 1, false).to_vec()),
+            (0, vec![0, 0]),
+        ] {
+            let mut inode = raw(&image, 21);
+            inode[offset..offset + bytes.len()].copy_from_slice(&bytes);
+            assert_eq!(listing_extents(&sb, &inode), Vec::new(), "byte {offset}");
+        }
+        assert_eq!(listing_extents(&sb, &raw(&image, 21)[..100]), Vec::new());
+    }
+    // Version 5 extent counts of 64 bits.
+    let image = fixture(5);
+    let volume = Volume::open(Cursor::new(image)).unwrap();
+    let mut link = inode(5, 18, 0xa1ff, 2, 600, 0);
+    put64(&mut link, 120, 1 << 4);
+    put64(&mut link, 24, 1);
+    link[176..192].copy_from_slice(&extent(0, 15, 1, false));
+    assert_eq!(
+        listing_extents(volume.superblock(), &link),
+        vec![Extent {
+            logical_offset: 0,
+            physical_offset: 15 * BLOCK as u64,
+            length: BLOCK as u64,
+            unwritten: false,
+        }]
+    );
+}
+
+/// The fixture's inodes in use, 16 to 21, as free bits of the chunk holding them.
+const FIXTURE_FREE: u64 = !(0x3f << 16);
+
+/// Writes the AGI of `group` (whose first block is `first_block`) with an
+/// inode B+tree of `levels` levels rooted at group block `root`.
+fn agi(
+    image: &mut [u8],
+    version: u16,
+    group: u32,
+    first_block: usize,
+    length: u32,
+    root: u32,
+    levels: u32,
+) {
+    let raw = &mut image[first_block * BLOCK + 1024..first_block * BLOCK + 1536];
+    raw.fill(0);
+    put32(raw, 0, 0x58414749);
+    put32(raw, 4, 1);
+    put32(raw, 8, group);
+    put32(raw, 12, length);
+    put32(raw, 20, root);
+    put32(raw, 24, levels);
+    if version == 5 {
+        raw[296..312].fill(0x11);
+        checksum(raw, 312);
+    }
+}
+
+/// An inode B+tree record. `holes` makes it a sparse record; every bit set in
+/// it leaves out four inodes.
+fn inode_record(start: u32, holes: Option<u16>, free: u64) -> [u8; 16] {
+    let mut raw = [0; 16];
+    put32(&mut raw, 0, start);
+    match holes {
+        Some(holes) => {
+            let allocated = (0..16)
+                .filter(|bit| holes & (1 << bit) == 0)
+                .fold(0u64, |mask, bit| mask | (0xf << (4 * bit)));
+            put16(&mut raw, 4, holes);
+            raw[6] = allocated.count_ones() as u8;
+            raw[7] = (free & allocated).count_ones() as u8;
+        }
+        None => put32(&mut raw, 4, free.count_ones()),
+    }
+    put64(&mut raw, 8, free);
+    raw
+}
+
+/// Writes an inode B+tree block at volume block `block`: a leaf of `records`,
+/// or a node at `level` of `(key, group block)` children.
+fn inobt_block(
+    image: &mut [u8],
+    version: u16,
+    block: usize,
+    group: u32,
+    level: u16,
+    records: &[[u8; 16]],
+    children: &[(u32, u32)],
+) {
+    let raw = &mut image[block * BLOCK..(block + 1) * BLOCK];
+    raw.fill(0);
+    put32(raw, 0, if version == 5 { 0x49414233 } else { 0x49414254 });
+    put16(raw, 4, level);
+    put16(raw, 6, (records.len() + children.len()) as u16);
+    put32(raw, 8, u32::MAX);
+    put32(raw, 12, u32::MAX);
+    let header = if version == 5 {
+        put64(raw, 16, (block * BLOCK / 512) as u64);
+        raw[32..48].fill(0x11);
+        put32(raw, 48, group);
+        56
+    } else {
+        16
+    };
+    for (index, record) in records.iter().enumerate() {
+        raw[header + index * 16..header + (index + 1) * 16].copy_from_slice(record);
+    }
+    let capacity = (BLOCK - header) / 8;
+    for (index, (key, child)) in children.iter().enumerate() {
+        put32(raw, header + index * 4, *key);
+        put32(raw, header + capacity * 4 + index * 4, *child);
+    }
+    if version == 5 {
+        checksum(raw, 52);
+    }
+}
+
+/// The fixture with one allocation group whose inode B+tree is the leaf at
+/// block 3: the chunk of the fixture's inodes, one more inode in use at 70 and
+/// a full chunk at the end of the volume.
+fn inode_tree_fixture(version: u16) -> Vec<u8> {
+    let mut image = fixture(version);
+    agi(&mut image, version, 0, 0, 32, 3, 1);
+    inobt_block(
+        &mut image,
+        version,
+        3,
+        0,
+        0,
+        &[
+            inode_record(0, None, FIXTURE_FREE),
+            inode_record(64, None, !(1 << 6)),
+            inode_record(192, None, 0),
+        ],
+        &[],
+    );
+    image
+}
+
+#[test]
+fn inode_btree_lists_chunks_in_disk_order() {
+    for version in [4, 5] {
+        let mut volume = Volume::open(Cursor::new(inode_tree_fixture(version))).unwrap();
+        let chunks = volume.inode_chunks().unwrap();
+        assert_eq!(
+            chunks,
+            vec![
+                InodeChunk {
+                    first_inode: 0,
+                    offset: 0,
+                    allocated: u64::MAX,
+                    free: FIXTURE_FREE,
+                },
+                InodeChunk {
+                    first_inode: 64,
+                    offset: 8 * BLOCK as u64,
+                    allocated: u64::MAX,
+                    free: !(1 << 6),
+                },
+                InodeChunk {
+                    first_inode: 192,
+                    offset: 24 * BLOCK as u64,
+                    allocated: u64::MAX,
+                    free: 0,
+                },
+            ],
+            "version {version}"
+        );
+        assert_eq!(chunks[0].in_use(), 0x3f << 16);
+        // The walk of the tree leaves the volume's other reads as they were.
+        assert_eq!(volume.lookup_path("/data").unwrap(), 17);
+        assert_eq!(volume.read(17, 0, 3).unwrap(), b"AAA");
+    }
+}
+
+#[test]
+fn inode_btree_nodes_span_allocation_groups() {
+    for version in [4, 5] {
+        let mut image = fixture(version);
+        // Two groups of 16 blocks.
+        put32(&mut image, 84, 16);
+        put32(&mut image, 88, 2);
+        image[124] = 4;
+        if version == 5 {
+            checksum(&mut image[..512], 224);
+        }
+        agi(&mut image, version, 0, 0, 16, 3, 2);
+        inobt_block(&mut image, version, 3, 0, 1, &[], &[(0, 4), (64, 5)]);
+        inobt_block(
+            &mut image,
+            version,
+            4,
+            0,
+            0,
+            &[inode_record(0, None, FIXTURE_FREE)],
+            &[],
+        );
+        inobt_block(
+            &mut image,
+            version,
+            5,
+            0,
+            0,
+            &[inode_record(64, None, 1)],
+            &[],
+        );
+        agi(&mut image, version, 1, 16, 16, 3, 1);
+        inobt_block(
+            &mut image,
+            version,
+            19,
+            1,
+            0,
+            &[inode_record(64, None, 0)],
+            &[],
+        );
+        let mut volume = Volume::open(Cursor::new(image.clone())).unwrap();
+        let chunks = volume.inode_chunks().unwrap();
+        assert_eq!(
+            chunks
+                .iter()
+                .map(|chunk| (chunk.first_inode, chunk.offset, chunk.in_use()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, 0, 0x3f << 16),
+                (64, 8 * BLOCK as u64, !1),
+                // Group 1 starts at inode 1 << (4 + 3), block 16.
+                (128 + 64, 24 * BLOCK as u64, u64::MAX),
+            ],
+            "version {version}"
+        );
+
+        // A node whose first key is not its first leaf's first inode, and
+        // keys out of order.
+        for children in [[(1, 4), (64, 5)], [(0, 4), (0, 5)], [(0, 5), (64, 4)]] {
+            let mut image = image.clone();
+            inobt_block(&mut image, version, 3, 0, 1, &[], &children);
+            let mut volume = Volume::open(Cursor::new(image)).unwrap();
+            assert_eq!(volume.inode_chunks(), Err(EIO), "{children:?}");
+        }
+        // Both keys point at one leaf.
+        let mut image = image.clone();
+        inobt_block(&mut image, version, 3, 0, 1, &[], &[(0, 4), (64, 4)]);
+        let mut volume = Volume::open(Cursor::new(image)).unwrap();
+        assert_eq!(volume.inode_chunks(), Err(EIO));
+    }
+}
+
+#[test]
+fn sparse_inode_chunks_leave_out_their_holes() {
+    let mut image = inode_tree_fixture(5);
+    // Sparse inodes are an incompatible feature of version 5.
+    put32(&mut image, 216, 1 | 2);
+    checksum(&mut image[..512], 224);
+    inobt_block(
+        &mut image,
+        5,
+        3,
+        0,
+        0,
+        &[
+            inode_record(0, Some(0xff00), FIXTURE_FREE),
+            inode_record(64, Some(0), 0),
+        ],
+        &[],
+    );
+    let mut volume = Volume::open(Cursor::new(image.clone())).unwrap();
+    assert_eq!(
+        volume
+            .inode_chunks()
+            .unwrap()
+            .iter()
+            .map(|chunk| (chunk.first_inode, chunk.allocated, chunk.in_use()))
+            .collect::<Vec<_>>(),
+        vec![(0, 0xffff_ffff, 0x3f << 16), (64, u64::MAX, u64::MAX)]
+    );
+    // A count that does not match the holes.
+    image[3 * BLOCK + 56 + 6] = 64;
+    checksum(&mut image[3 * BLOCK..4 * BLOCK], 52);
+    let mut volume = Volume::open(Cursor::new(image)).unwrap();
+    assert_eq!(volume.inode_chunks(), Err(EIO));
+}
+
+#[test]
+fn a_group_without_inodes_has_an_empty_root() {
+    for version in [4, 5] {
+        let mut image = fixture(version);
+        agi(&mut image, version, 0, 0, 32, 3, 1);
+        inobt_block(&mut image, version, 3, 0, 0, &[], &[]);
+        let mut volume = Volume::open(Cursor::new(image.clone())).unwrap();
+        assert_eq!(volume.inode_chunks(), Ok(Vec::new()));
+        // An empty node is not.
+        agi(&mut image, version, 0, 0, 32, 3, 2);
+        inobt_block(&mut image, version, 3, 0, 1, &[], &[]);
+        let mut volume = Volume::open(Cursor::new(image)).unwrap();
+        assert_eq!(volume.inode_chunks(), Err(EIO));
+    }
+}
+
+#[test]
+fn corrupt_inode_btrees_fail() {
+    type Damage = fn(&mut Vec<u8>, u16);
+    let agi_at = 1024;
+    let leaf = 3 * BLOCK;
+    let reseal_agi = |image: &mut Vec<u8>, version: u16| {
+        if version == 5 {
+            checksum(&mut image[1024..1536], 312);
+        }
+    };
+    let reseal_leaf = |image: &mut Vec<u8>, version: u16| {
+        if version == 5 {
+            checksum(&mut image[3 * BLOCK..4 * BLOCK], 52);
+        }
+    };
+    let cases: Vec<(&str, Damage)> = vec![
+        ("AGI magic", |image, _| image[1024] ^= 1),
+        ("AGI version", |image, _| put32(image, 1024 + 4, 2)),
+        ("AGI group", |image, _| put32(image, 1024 + 8, 1)),
+        ("AGI length", |image, _| put32(image, 1024 + 12, 31)),
+        ("AGI root in the headers", |image, _| {
+            put32(image, 1024 + 20, 0)
+        }),
+        ("AGI root past the group", |image, _| {
+            put32(image, 1024 + 20, 32)
+        }),
+        ("AGI without levels", |image, _| put32(image, 1024 + 24, 0)),
+        ("AGI too deep", |image, _| put32(image, 1024 + 24, 17)),
+        ("AGI one level too many", |image, _| {
+            put32(image, 1024 + 24, 2)
+        }),
+        ("leaf magic", |image, _| image[3 * BLOCK] ^= 1),
+        ("leaf over capacity", |image, _| {
+            put16(image, 3 * BLOCK + 6, 1000)
+        }),
+        ("records out of order", |image, version| {
+            let header = if version == 5 { 56 } else { 16 };
+            put32(image, 3 * BLOCK + header + 16, 0);
+        }),
+        ("chunk past the group", |image, version| {
+            let header = if version == 5 { 56 } else { 16 };
+            put32(image, 3 * BLOCK + header + 32, 256);
+        }),
+        ("free count", |image, version| {
+            let header = if version == 5 { 56 } else { 16 };
+            put32(image, 3 * BLOCK + header + 4, 57);
+        }),
+    ];
+    for version in [4, 5] {
+        for (name, damage) in &cases {
+            let mut image = inode_tree_fixture(version);
+            damage(&mut image, version);
+            reseal_agi(&mut image, version);
+            reseal_leaf(&mut image, version);
+            let mut volume = Volume::open(Cursor::new(image)).unwrap();
+            assert_eq!(volume.inode_chunks(), Err(EIO), "{name}, version {version}");
+        }
+    }
+    // What only version 5 records: checksums, the owner, the block's own
+    // address and the volume's identity.
+    for (offset, reseal) in [
+        (agi_at + 100, false),
+        (agi_at + 296, true),
+        (leaf + 100, false),
+        (leaf + 16, true),
+        (leaf + 32, true),
+        (leaf + 48, true),
+    ] {
+        let mut image = inode_tree_fixture(5);
+        image[offset] ^= 1;
+        if reseal {
+            reseal_agi(&mut image, 5);
+            reseal_leaf(&mut image, 5);
+        }
+        let mut volume = Volume::open(Cursor::new(image)).unwrap();
+        assert_eq!(volume.inode_chunks(), Err(EIO), "byte {offset}");
+    }
 }

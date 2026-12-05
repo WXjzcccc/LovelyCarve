@@ -20,5 +20,7 @@ pub use libxfuse::dir3::{
     XFS_DIR3_FT_BLKDEV, XFS_DIR3_FT_CHRDEV, XFS_DIR3_FT_DIR, XFS_DIR3_FT_FIFO,
     XFS_DIR3_FT_REG_FILE, XFS_DIR3_FT_SOCK, XFS_DIR3_FT_SYMLINK,
 };
+pub use libxfuse::inobt::InodeChunk;
+pub use libxfuse::listing::listing_extents;
 pub use libxfuse::sb::Sb;
 pub use libxfuse::volume::{DirEntry, Extent, Volume};

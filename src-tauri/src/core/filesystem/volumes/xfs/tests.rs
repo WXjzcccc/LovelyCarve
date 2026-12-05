@@ -283,6 +283,123 @@ fn fragmented_xfs_layout_reads_and_projects_physical_runs() {
     assert_eq!(full, stream);
 }
 
+/// The committed fixture with an inode B+tree: an AGI naming a leaf at block
+/// 3 whose one record has inodes 16 to 19 in use, and inode 19 a directory
+/// whose data block is block 11.
+fn fixture_with_inode_tree() -> Vec<u8> {
+    let mut image =
+        include_bytes!("../../../../../vendor/xfs-fuse/test_data/minimal-v4.bin").to_vec();
+    let put32 = |image: &mut Vec<u8>, offset: usize, value: u32| {
+        image[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+    };
+    for (offset, value) in [
+        (1024, 0x5841_4749),
+        (1028, 1),
+        (1036, 32),
+        (1044, 3),
+        (1048, 1),
+    ] {
+        put32(&mut image, offset, value);
+    }
+    let leaf = 3 * 4096;
+    put32(&mut image, leaf, 0x4941_4254);
+    image[leaf + 6..leaf + 8].copy_from_slice(&1u16.to_be_bytes());
+    put32(&mut image, leaf + 8, u32::MAX);
+    put32(&mut image, leaf + 12, u32::MAX);
+    let free = !(0xf_u64 << 16);
+    put32(&mut image, leaf + 20, free.count_ones());
+    image[leaf + 24..leaf + 32].copy_from_slice(&free.to_be_bytes());
+    let directory = 19 * 512;
+    image[directory..directory + 2].copy_from_slice(&0x494e_u16.to_be_bytes());
+    image[directory + 2..directory + 4].copy_from_slice(&0x41ed_u16.to_be_bytes());
+    image[directory + 4..directory + 6].copy_from_slice(&[2, 2]);
+    put32(&mut image, directory + 76, 1);
+    let extent = (11u128 << 21) | 1;
+    image[directory + 100..directory + 116].copy_from_slice(&extent.to_be_bytes());
+    image
+}
+
+#[test]
+fn inode_spans_name_the_inodes_in_use_and_what_their_listing_reads() {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(&fixture_with_inode_tree()).unwrap();
+    let image = Arc::new(DiskImage::open(file.path()).unwrap());
+    let partition = image
+        .partitions
+        .iter()
+        .find(|partition| partition.kind == PartitionKind::Xfs)
+        .unwrap();
+    let volume = XfsVolume::open_partition(Arc::clone(&image), partition).unwrap();
+    assert_eq!(volume.allocation_groups().unwrap(), 1);
+    let spans = volume.inode_spans(0).unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans.image_ranges(0).unwrap(), vec![16 * 512..20 * 512]);
+    assert_eq!(
+        spans.listing_ranges(&image, 0).unwrap(),
+        vec![11 * 4096..12 * 4096]
+    );
+    assert!(spans.image_ranges(1).unwrap().is_empty());
+    assert!(volume.inode_spans(1).is_err());
+
+    // The same volume in two pieces of a logical volume, split after inode 17.
+    let fixture = fixture_with_inode_tree();
+    let split = 18 * 512;
+    let (first, second) = (8192usize, 180224usize);
+    let mut backing = vec![0; second + fixture.len() - split];
+    backing[first..first + split].copy_from_slice(&fixture[..split]);
+    backing[second..].copy_from_slice(&fixture[split..]);
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(&backing).unwrap();
+    let image = Arc::new(DiskImage::open(file.path()).unwrap());
+    let layout = LinearLayout {
+        size: fixture.len() as u64,
+        segments: vec![
+            crate::core::evidence::partitions::lvm2::layout::ByteSegment {
+                logical_offset: 0,
+                physical_offset: first as u64,
+                size: split as u64,
+            },
+            crate::core::evidence::partitions::lvm2::layout::ByteSegment {
+                logical_offset: split as u64,
+                physical_offset: second as u64,
+                size: (fixture.len() - split) as u64,
+            },
+        ],
+    };
+    let cursor = PartitionCursor {
+        image: Arc::clone(&image),
+        base_offset: 0,
+        layout: Some(layout.clone()),
+        length_bytes: fixture.len() as u64,
+        position: 0,
+    };
+    let volume = XfsVolume {
+        source: XfsSource::Lvm {
+            part_id: 0,
+            lv_index: 0,
+        },
+        root_parent_id: "lvm:0:0".into(),
+        volume: Mutex::new(Volume::open(cursor).unwrap()),
+        base_offset: 0,
+        layout: Some(layout),
+    };
+    let spans = volume.inode_spans(0).unwrap();
+    // Inodes 16 and 17 lie in the first piece, 18 and 19 in the second.
+    assert_eq!(
+        spans.image_ranges(0).unwrap(),
+        vec![
+            (first + 16 * 512) as u64..(first + split) as u64,
+            second as u64..(second + 2 * 512) as u64,
+        ]
+    );
+    let block = second + 11 * 4096 - split;
+    assert_eq!(
+        spans.listing_ranges(&image, 0).unwrap(),
+        vec![block as u64..(block + 4096) as u64]
+    );
+}
+
 /// Drive the adapter against a real XFS image when the path is supplied
 /// via `LOVELYCARVE_XFS_TEST`. Walks the root, samples the first regular
 /// file, and confirms `read_file` returns bytes.
