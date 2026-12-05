@@ -109,15 +109,6 @@ fn scan_chunk(data: &[u8], chunk_base: u64) -> Vec<VmkCandidate> {
     out
 }
 
-/// Parallel SIMD-assisted scan of a RAW memory dump. Convenience wrapper
-/// over [`scan_memory_file_with_progress`] with a no-op progress callback
-/// and a never-set cancel flag — kept for unit tests and any caller that
-/// does not need the progress-event plumbing.
-pub fn scan_memory_file(path: &Path) -> Result<Vec<VmkCandidate>> {
-    let cancel = AtomicBool::new(false);
-    scan_memory_file_with_progress(path, &|_done, _total| {}, &cancel)
-}
-
 /// Parallel scan with throttled progress callbacks and a cooperative
 /// cancellation flag. The caller passes `&AtomicBool`; flip it to true at
 /// any time to drain the rest of the rayon work as no-ops within seconds.

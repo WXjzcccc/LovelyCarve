@@ -277,14 +277,6 @@ impl FatVolume {
         }
     }
 
-    pub fn partition_id(&self) -> u8 {
-        self.partition_id
-    }
-
-    pub fn base_offset(&self) -> u64 {
-        self.base_offset
-    }
-
     /// Unallocated bytes in this volume, from the FAT's free-cluster count
     /// (`free_clusters × cluster_size`). `fatfs::stats()` walks the FAT once to
     /// count free clusters — exact, and cheap relative to a whole-volume scan.

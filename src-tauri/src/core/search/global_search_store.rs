@@ -199,15 +199,6 @@ pub enum GlobalSearchDistinct {
 }
 
 impl GlobalSearchDistinct {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::File => "file",
-            Self::Md5 => "md5",
-            Self::Sha256 => "sha256",
-        }
-    }
-
     pub fn parse(value: Option<&str>) -> anyhow::Result<Self> {
         match value.unwrap_or("none") {
             "none" | "" => Ok(Self::None),

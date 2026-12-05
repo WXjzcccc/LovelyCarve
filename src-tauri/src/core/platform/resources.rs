@@ -1,8 +1,7 @@
 //! Locate external resources such as models. Installed packages use `bundle.resources` to place
 //! them in `resources/` next to the executable. Portable 7z packages use the same layout and
 //! development builds use `src-tauri/resources/`. Search both directory names while walking up from
-//! the executable directory and current working directory, as `core::platform::ffi` does for DLLs
-//! through `dll_search_path`. Models ship as files in those locations.
+//! the executable directory and current working directory. Models ship as files in those locations.
 
 use std::path::{Path, PathBuf};
 

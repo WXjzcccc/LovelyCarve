@@ -1125,25 +1125,6 @@ fn point_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TimePointSource> 
     })
 }
 
-/// Streams the projectable timeline points of the published runs. Local
-/// times without a time zone are not projected: their UTC instant is
-/// unknown.
-pub fn visit_time_points(
-    case_dir: &Path,
-    image_id: &str,
-    mut visit: impl FnMut(&TimePointSource) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
-    let Some(connection) = open(case_dir, image_id)? else {
-        return Ok(());
-    };
-    let mut statement = connection.prepare(&format!("{POINT_QUERY} ORDER BY p.record_id"))?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
-        visit(&point_from_row(row)?)?;
-    }
-    Ok(())
-}
-
 /// The number of projectable timeline points.
 pub fn count_time_points(case_dir: &Path, image_id: &str) -> anyhow::Result<u64> {
     let Some(connection) = open(case_dir, image_id)? else {

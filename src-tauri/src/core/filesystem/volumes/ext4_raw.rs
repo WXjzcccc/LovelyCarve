@@ -147,10 +147,6 @@ impl RawInode {
         self.flags & EXT4_INLINE_DATA_FL != 0
     }
 
-    pub fn xattr_block(&self) -> u64 {
-        self.file_acl as u64 | ((self.file_acl_high as u64) << 32)
-    }
-
     /// Whether the inode can carry extended attributes: an in-inode table or
     /// an attribute block. `false` is definite, so callers can skip reading
     /// attributes; `true` still needs the checked reader.

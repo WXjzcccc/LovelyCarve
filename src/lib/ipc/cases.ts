@@ -10,7 +10,6 @@
 // `case_list` reads the local registry.
 import type { EvidencePlatform } from './autodetect';
 import { invokeCmd } from './client';
-import { onEvent } from './events';
 import type { UnreadableDirectories } from './fs/types';
 import type { ImageId, VolumeKey } from './ids';
 import type { FileLocationTarget } from '../models/fileLocation';
@@ -122,12 +121,6 @@ export interface CaseListItem {
   missing: boolean;
 }
 
-/** One case-level setting. */
-export interface CaseOption {
-  key: string;
-  value: string;
-}
-
 /** Payload of the `snapshot-build-progress` event. */
 export interface SnapshotProgress {
   task_id: string;
@@ -193,14 +186,6 @@ export function caseRename(args: { name: string }): Promise<CaseInfo> {
   return invokeCmd<CaseInfo>('case_rename', args);
 }
 
-export function caseOptionQuery(args: { prefix?: string } = {}): Promise<CaseOption[]> {
-  return invokeCmd<CaseOption[]>('case_option_query', args);
-}
-
-export function caseOptionSave(args: { entries: CaseOption[] }): Promise<void> {
-  return invokeCmd<void>('case_option_save', args);
-}
-
 export function caseEvidenceList(): Promise<EvidenceRef[]> {
   return invokeCmd<EvidenceRef[]>('case_evidence_list');
 }
@@ -259,8 +244,4 @@ export function snapshotDrop(args: { imageId: ImageId; volumeKey: VolumeKey }): 
  *  `format!("snapshot:{image_id}:{volume_key}")`). */
 export function autoSnapshotTaskId(imageId: ImageId, volumeKey: VolumeKey): string {
   return `snapshot:${imageId}:${volumeKey}`;
-}
-
-export function onSnapshotProgress(handler: Parameters<typeof onEvent<SnapshotProgress>>[1]) {
-  return onEvent<SnapshotProgress>(SNAPSHOT_PROGRESS_EVENT, handler);
 }

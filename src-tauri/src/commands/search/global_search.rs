@@ -172,7 +172,6 @@ pub async fn global_search_start(
         search_id.clone(),
         GlobalSearchRunState {
             image_id: image_id.to_string(),
-            started_ms,
             files_done: 0,
             files_total: 0,
             hits: 0,

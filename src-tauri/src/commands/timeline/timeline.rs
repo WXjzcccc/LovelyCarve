@@ -69,13 +69,6 @@ pub struct TimelineRange {
     pub end_time: i64,
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
-}
-
 async fn active_case_dir(state: &AppState) -> Result<PathBuf, AppError> {
     let active = state.active_case.lock().await;
     active
@@ -129,14 +122,12 @@ pub async fn timeline_start(
     let resource_permit = state.tasks.acquire_resources(&task).await?;
     let token = task.token();
     let started = Instant::now();
-    let started_ms = now_ms();
     tracing::info!("timeline_start begin image={image_id}");
 
     let registration = RunRegistration::insert(
         &state.timeline_builds,
         image_id.to_string(),
         TimelineBuildRunState {
-            started_ms,
             done: 0,
             total: 0,
             rows: 0,

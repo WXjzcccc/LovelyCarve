@@ -1,5 +1,5 @@
 //! Pure Rust, read-only ReFS adapter over partition-relative evidence reads.
-//! Node IDs remain path based; the legacy DLL is available only to oracle probes.
+//! Node IDs remain path based.
 #[cfg(test)]
 #[path = "refs_tests.rs"]
 mod tests;
@@ -78,7 +78,6 @@ pub fn open_refs_source(image: &Arc<DiskImage>, source: RefsSource) -> Result<Re
 
 pub struct RefsVolume {
     partition_id: u8,
-    length_bytes: u64,
     base_offset: u64,
     reader: refs_reader::Volume,
 }
@@ -131,7 +130,6 @@ impl RefsVolume {
             .with_context(|| format!("ReFS mount partition {}", partition.id))?;
         Ok(Self {
             partition_id: partition.id,
-            length_bytes,
             base_offset,
             reader,
         })
@@ -139,12 +137,6 @@ impl RefsVolume {
 
     pub fn root_children(&self) -> Result<Vec<FsNode>> {
         self.children("")
-    }
-    pub fn partition_id(&self) -> u8 {
-        self.partition_id
-    }
-    pub fn partition_length(&self) -> u64 {
-        self.length_bytes
     }
     pub fn walk_tree(&self, cancel: &CancellationToken) -> Result<WalkResult> {
         super::refs_walk::collect(&self.reader, cancel)

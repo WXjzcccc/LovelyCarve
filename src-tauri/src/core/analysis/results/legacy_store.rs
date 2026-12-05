@@ -109,36 +109,6 @@ pub struct StoredTimelineEventSource {
     pub description: String,
 }
 
-/// Stream the evidence item's legacy plugin timeline events one row at a time to bound memory.
-pub fn visit_timeline_events(
-    case_dir: &Path,
-    image_id: &str,
-    mut visit: impl FnMut(&StoredTimelineEventSource) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
-    let Some(connection) = evidence_db::open_reader(case_dir, image_id, &SCHEMA)? else {
-        return Ok(());
-    };
-    let mut statement = connection.prepare(
-        "SELECT r.run_id, r.plugin_id, e.event_id, e.timestamp, e.event_type, e.description
-         FROM plugin_timeline_events e
-         JOIN plugin_analysis_runs r ON r.run_id = e.run_id
-         ORDER BY e.rowid",
-    )?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
-        let event = StoredTimelineEventSource {
-            run_id: row.get(0)?,
-            plugin_id: row.get(1)?,
-            event_id: row.get(2)?,
-            timestamp: row.get(3)?,
-            event_type: row.get(4)?,
-            description: row.get(5)?,
-        };
-        visit(&event)?;
-    }
-    Ok(())
-}
-
 /// Every legacy run with its completion time, by run id.
 pub fn run_times(case_dir: &Path, image_id: &str) -> anyhow::Result<Vec<(String, String)>> {
     let Some(connection) = evidence_db::open_reader(case_dir, image_id, &SCHEMA)? else {
@@ -181,20 +151,6 @@ pub fn run_timeline_events(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(events)
-}
-
-/// Legacy event watermark: `max(completed_at)`, or an empty string when no events exist.
-pub fn max_completed_at(case_dir: &Path, image_id: &str) -> anyhow::Result<String> {
-    let Some(connection) = evidence_db::open_reader(case_dir, image_id, &SCHEMA)? else {
-        return Ok(String::new());
-    };
-    connection
-        .query_row(
-            "SELECT COALESCE(MAX(completed_at), '') FROM plugin_analysis_runs",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(Into::into)
 }
 
 /// Count all projectable legacy events for rebuild progress.

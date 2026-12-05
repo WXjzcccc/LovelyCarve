@@ -247,13 +247,6 @@ impl FolderImage {
         self.total_size
     }
 
-    pub fn entry_count(&self) -> usize {
-        // Exclude the synthetic root entry at "" from the count surfaced to
-        // the UI — users care about how many real files / dirs they're
-        // looking at, not the implementation detail.
-        self.entries.len().saturating_sub(1)
-    }
-
     pub fn lookup(&self, rel: &str) -> Option<&FolderEntry> {
         self.entries.get(&normalize_rel(rel))
     }

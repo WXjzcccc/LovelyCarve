@@ -124,12 +124,6 @@ impl FsAll {
         &self.entries
     }
 
-    pub fn entry(&self, vol_id: i64) -> Option<&FsEntry> {
-        usize::try_from(vol_id)
-            .ok()
-            .and_then(|index| self.entries.get(index))
-    }
-
     pub fn vol_id_of(&self, volume_key: &str) -> Option<i64> {
         let key = if volume_key.trim().is_empty() {
             ROOT_VOLUME_KEY

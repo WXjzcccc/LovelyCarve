@@ -187,10 +187,9 @@ pub(crate) fn fs_unalloc_nodes(image: &Arc<EvidenceSession>, partition: &Partiti
     fs_unalloc_nodes_from_free(partition.id, part_offset, part_len, &members, free)
 }
 
-/// Turn a [`VolumeFree`] report into one or more unallocated-clusters nodes. Exact
-/// (`Allocated`) reports yield one node per free segment; coarse reports yield
-/// a single node spanning the partition with the best `size` available, and
-/// a whole-volume report covers each `members` device range as well.
+/// Turn a [`VolumeFree`] report into unallocated-clusters nodes: a single node
+/// spanning the partition with the best `size` available, and for a
+/// whole-volume report one per `members` device range as well.
 fn fs_unalloc_nodes_from_free(
     part_id: u8,
     part_offset: u64,
@@ -218,16 +217,6 @@ fn fs_unalloc_nodes_from_free(
     };
 
     match free {
-        VolumeFree::Allocated(occupied) => {
-            let segments =
-                unalloc::free_intervals(part_offset, part_len, &occupied, unalloc::MIN_DISK_GAP);
-            let multi = segments.len() > 1;
-            segments
-                .into_iter()
-                .enumerate()
-                .map(|(idx, (offset, len))| make(offset, len, len, multi.then_some(idx)))
-                .collect()
-        }
         // Exact free total, unknown layout: one node over the whole partition,
         // but `size` reports the true free byte count.
         VolumeFree::FreeBytes(free_bytes) => {

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::common::error::Failure;
 use crate::core::evidence::crypto::bitlocker;
+use crate::core::evidence::partitions::ext4::{has_ext_magic, EXT_MAGIC_OFFSET};
 use crate::core::evidence::partitions::fat::{
     detect_valid_fat_boot_sector, recover_fat32_boot_sector, FAT32_BACKUP_BOOT_SECTOR,
 };
@@ -27,7 +28,6 @@ use crate::core::evidence::partitions::{
 };
 
 const BOOT_PROBE_BYTES: usize = 4096;
-const EXT_MAGIC_OFFSET: usize = 0x400 + 0x38;
 const REFS_OEM_OFFSET: usize = 3;
 const REFS_FSRS_OFFSET: usize = 16;
 const NTFS_OEM_OFFSET: usize = 3;
@@ -884,12 +884,6 @@ fn has_apfs_header(bytes: &[u8]) -> bool {
     };
     let size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]);
     bytes.get(32..36) == Some(b"NXSB") && (4096..=65536).contains(&size) && size.is_power_of_two()
-}
-
-pub(super) fn has_ext_magic(bytes: &[u8]) -> bool {
-    bytes.len() >= EXT_MAGIC_OFFSET + 2
-        && bytes[EXT_MAGIC_OFFSET] == 0x53
-        && bytes[EXT_MAGIC_OFFSET + 1] == 0xEF
 }
 
 fn has_lvm_label(bytes: &[u8]) -> bool {

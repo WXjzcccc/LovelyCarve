@@ -38,10 +38,6 @@ pub const MIN_DISK_GAP: u64 = 512 * 1024;
 /// How a volume reports the space it does not allocate, in decreasing order of
 /// precision. `children_for_image` turns this into one or more virtual nodes.
 pub enum VolumeFree {
-    /// Exact: the set of allocated `(absolute_offset, len)` extents. The
-    /// complement within the volume is the unallocated set (possibly many
-    /// segments → many nodes).
-    Allocated(Vec<(u64, u64)>),
     /// Exact total but unknown layout: a single node covering the whole
     /// volume, but with `size` set to the true free-byte count.
     FreeBytes(u64),
@@ -53,7 +49,7 @@ pub enum VolumeFree {
 /// Compute the unallocated segments of `[base, base + total)` once the
 /// `occupied` ranges (absolute offsets) are removed, dropping any leftover
 /// shorter than `min_gap`. Pure arithmetic, no I/O — the shared core behind
-/// disk gaps, LVM volume-group gaps, and exact filesystem unallocated space.
+/// disk gaps and LVM volume-group gaps.
 ///
 /// `occupied` may be unsorted and may overlap or spill outside the window;
 /// segments are clamped to `[base, base + total)` and coalesced by sorting.

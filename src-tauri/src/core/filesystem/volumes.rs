@@ -32,8 +32,6 @@ pub mod ntfs;
 pub mod ntfs_usn;
 pub mod refs;
 mod refs_backing;
-#[cfg(feature = "refs-dll-oracle")]
-pub mod refs_dll_oracle;
 mod refs_walk;
 pub mod rom_images;
 pub mod sevenz;

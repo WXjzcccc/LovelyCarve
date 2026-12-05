@@ -1,6 +1,6 @@
 //! UFS1 and UFS2 primary superblock probes for bare and partitioned images.
 
-use crate::core::evidence::partitions::{DetectCtx, PartParser, Partition, PartitionKind};
+use crate::core::evidence::partitions::DetectCtx;
 
 /// UFS2 superblock byte offset within the volume. Mirrors `rufs::SBLOCK_UFS2`.
 pub const UFS_SBLOCK_UFS2: usize = 65536;
@@ -16,17 +16,6 @@ pub const UFS2_MAGIC_LE_BYTES: [u8; 4] = [0x19, 0x01, 0x54, 0x19];
 /// LE on x86 but the BE form survives from older PowerPC / SPARC ports and
 /// `rufs` accepts both.
 pub const UFS2_MAGIC_BE_BYTES: [u8; 4] = [0x19, 0x54, 0x01, 0x19];
-
-/// True when `superblock_bytes` (read starting at byte `UFS_SBLOCK_UFS2` of
-/// the volume) carries the UFS2 magic at `UFS_MAGIC_OFFSET`.
-pub fn is_ufs2_magic_at_superblock(superblock_bytes: &[u8]) -> bool {
-    let off = UFS_MAGIC_OFFSET as usize;
-    if superblock_bytes.len() < off + 4 {
-        return false;
-    }
-    let magic = &superblock_bytes[off..off + 4];
-    magic == UFS2_MAGIC_LE_BYTES || magic == UFS2_MAGIC_BE_BYTES
-}
 
 /// Return the on-disk magic offset and the detected revision.
 pub(super) fn probe_ufs(ctx: &DetectCtx<'_>) -> anyhow::Result<Option<(u64, &'static str)>> {
@@ -47,38 +36,12 @@ pub(super) fn probe_ufs(ctx: &DetectCtx<'_>) -> anyhow::Result<Option<(u64, &'st
     Ok(None)
 }
 
-pub struct UfsParser;
-
-impl PartParser for UfsParser {
-    fn name(&self) -> &'static str {
-        "ufs"
-    }
-
-    fn try_parse(&self, ctx: &DetectCtx<'_>) -> anyhow::Result<Option<Vec<Partition>>> {
-        if ctx.sector_size == 0 {
-            return Ok(None);
-        }
-        if probe_ufs(ctx)?.is_none() {
-            return Ok(None);
-        }
-        let length_lba = ctx.size / ctx.sector_size as u64;
-        Ok(Some(vec![Partition {
-            id: 0,
-            kind: PartitionKind::Ufs,
-            start_lba: 0,
-            length_lba,
-            label: None,
-            unique_guid: None,
-            amiga_geometry: None,
-            member_of: None,
-        }]))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::evidence::partitions::{detect_partitions, test_support::BufSource};
+    use crate::core::evidence::partitions::{
+        detect_partitions, test_support::BufSource, PartitionKind,
+    };
 
     fn build_ufs_image(total_sectors: usize, sector_size: usize, magic: [u8; 4]) -> Vec<u8> {
         let mut buf = vec![0u8; total_sectors * sector_size];

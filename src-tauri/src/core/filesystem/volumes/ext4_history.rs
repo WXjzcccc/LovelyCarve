@@ -125,10 +125,6 @@ impl Ext4JournalHistory {
         self.copies.is_empty()
     }
 
-    pub fn block_size(&self) -> u32 {
-        self.block_size
-    }
-
     /// The copies of entry `index` of `blocks`.
     fn copies_of_entry(&self, index: usize) -> &[BlockCopy] {
         let start = self.blocks[index].1;

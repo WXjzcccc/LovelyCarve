@@ -4,7 +4,7 @@ use ::hfsplus::volume::{VolumeHeader, VOLUME_HEADER_SIZE};
 use anyhow::{ensure, Result};
 
 use crate::core::common::error::Failure;
-use crate::core::evidence::partitions::{DetectCtx, PartParser, Partition, PartitionKind};
+use crate::core::evidence::partitions::{DetectCtx, PartitionKind};
 
 /// Byte offset of the HFS+ volume header from the start of the volume.
 pub(crate) const HFS_VOLUME_HEADER_OFFSET: usize = 1024;
@@ -91,38 +91,6 @@ pub fn is_hfs_plus_magic(bytes: &[u8]) -> bool {
     }
     let magic = &bytes[HFS_VOLUME_HEADER_OFFSET..HFS_VOLUME_HEADER_OFFSET + 2];
     magic == HFS_PLUS_MAGIC || magic == HFSX_MAGIC
-}
-
-pub struct HfsPlusParser;
-
-impl PartParser for HfsPlusParser {
-    fn name(&self) -> &'static str {
-        "hfsplus"
-    }
-
-    fn try_parse(&self, ctx: &DetectCtx<'_>) -> anyhow::Result<Option<Vec<Partition>>> {
-        if ctx.sector_size == 0 {
-            return Ok(None);
-        }
-        if !is_hfs_plus_magic(ctx.head) {
-            return Ok(None);
-        }
-        let kind = match &ctx.head[HFS_VOLUME_HEADER_OFFSET..HFS_VOLUME_HEADER_OFFSET + 2] {
-            magic if magic == HFSX_MAGIC => PartitionKind::HfsX,
-            _ => PartitionKind::HfsPlus,
-        };
-        let length_lba = ctx.size / ctx.sector_size as u64;
-        Ok(Some(vec![Partition {
-            id: 0,
-            kind,
-            start_lba: 0,
-            length_lba,
-            label: None,
-            unique_guid: None,
-            amiga_geometry: None,
-            member_of: None,
-        }]))
-    }
 }
 
 #[cfg(test)]

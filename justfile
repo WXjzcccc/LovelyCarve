@@ -403,18 +403,6 @@ run-example name *args:
 run-example-fast name *args:
     @{{ cargo_env }}cargo run --jobs 1 --no-default-features --profile release-fast --example {{ name }} -- {{ args }}
 
-# Compare the Rust ReFS port against the explicitly enabled legacy DLL oracle.
-[group("tools")]
-[working-directory("src-tauri")]
-probe-refs *args:
-    @{{ cargo_env }}cargo run --no-default-features --features refs-dll-oracle --example probe_refs_rust -- {{ args }}
-
-# Run the ReFS probe tests against the explicitly enabled legacy DLL oracle.
-[group("tools")]
-[working-directory("src-tauri")]
-test-refs-oracle *args:
-    @{{ cargo_env }}cargo test --no-default-features --features refs-dll-oracle --example probe_refs_rust {{ args }}
-
 # Inspect a raw NTFS volume's VSS header, stores and raw block/range metadata.
 [group("tools")]
 [working-directory("src-tauri/vendor/vsc")]

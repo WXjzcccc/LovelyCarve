@@ -14,8 +14,9 @@
 //!
 //! Every concrete parser is a stateless unit struct implementing `PartParser`.
 //! Each parser lives in its own `partitions/<fmt>.rs`
-//! sibling submodule; adding a new format means adding one trait impl and one
-//! entry to `PARSERS`.
+//! sibling submodule; adding a new partition table means adding one trait impl
+//! and one entry to `PARSERS`. A bare filesystem or container signature is a
+//! `volume_probe::VolumeProbe` entry instead.
 
 pub(crate) mod aix_jfs;
 pub mod amiga;
@@ -331,19 +332,14 @@ pub trait PartParser: Sync {
 /// with GPT/MBR signatures, and a RAID member must be assembled before any
 /// partition table on it makes sense. GPT runs before MBR so a GPT disk's
 /// protective MBR (type `0xEE`, offset 1) cannot be mistaken for a real DOS
-/// partition table. LVM2 sits before Btrfs / Ext4 so a normally-partitioned
+/// partition table. LVM2 follows the partition tables, so a normally-partitioned
 /// disk that happens to embed an LVM PV label gets recognised by its real
 /// partition table first. The Xbox disc and hard-disk layouts come next: Xbox
 /// media keep their volumes at fixed offsets or behind Xbox-specific tables, so
-/// a standard partition table always wins. FAT / Btrfs / Ext4 / Squashfs / UFS / XFS / ZFS / HFS+
-/// sit last so they only fire on bare, whole-device filesystems (no MBR /
-/// GPT / LUKS / etc.) — FAT's BPB lives in the first sector with a common
-/// FAT32 backup at sector 6, Btrfs's 8-byte `_BHRfS_M` magic at fixed offset
-/// `0x10040`, Ext4's 2-byte `0xEF53` magic at fixed offset `0x438`,
-/// SquashFS v4's 4-byte `hsqs` / `sqsh` magic at offset 0, ZFS's verified
-/// leaf labels, and HFS+'s
-/// 2-byte `H+` / `HX` magic at fixed offset `0x400` cannot collide with
-/// anything the earlier parsers would have claimed.
+/// a standard partition table always wins. `WholeVolumeParser` sits last: it
+/// runs the shared volume probes (`volume_probe`) and reports a bare,
+/// whole-device filesystem (no MBR / GPT / LUKS / etc.) as one partition, so it
+/// only fires when nothing earlier claimed the device.
 static PARSERS: &[&dyn PartParser] = &[
     &LuksParser,
     &MdadmParser,

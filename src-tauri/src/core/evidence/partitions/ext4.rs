@@ -1,54 +1,29 @@
-//! Ext2 / Ext3 / Ext4 whole-device detection.
+//! Ext2 / Ext3 / Ext4 superblock signature.
 //!
-//! Sits at the end of the `PARSERS` table in `partitions.rs` (next to
-//! `BtrfsParser`) so it only fires when no real partition table claimed
-//! the disk. Validates the 2-byte ext{2,3,4} superblock magic `0xEF53` at
-//! file offset `0x438` (= 1080 within the primary superblock that lives
-//! at offset `0x400`). The probe re-uses `DetectCtx::head` — no extra IO
-//! needed since `HEADER_PROBE_BYTES = 0x2000` already covers the
-//! superblock window. Synthesizes a single whole-device `Partition` so
-//! the rest of the pipeline can treat the bare filesystem the same way
-//! as a partitioned one.
-
-use crate::core::evidence::partitions::{DetectCtx, PartParser, Partition, PartitionKind};
+//! The 2-byte ext{2,3,4} magic `0xEF53` sits at file offset `0x438` (`0x38`
+//! within the primary superblock at `0x400`), inside the bytes every probe
+//! already reads. The shared volume probe (`volume_probe::ExtProbe`) uses it
+//! to recognise a bare ext filesystem, and lost-partition recovery to
+//! confirm a candidate start.
 
 /// Byte offset of the low byte of the ext superblock magic
 /// (`s_magic = 0xEF53` at superblock-internal offset `0x38`, where the
 /// superblock itself starts at file offset `0x400`).
-const EXT_MAGIC_OFFSET: usize = 0x400 + 0x38;
+pub(super) const EXT_MAGIC_OFFSET: usize = 0x400 + 0x38;
 
-pub struct Ext4Parser;
-
-impl PartParser for Ext4Parser {
-    fn name(&self) -> &'static str {
-        "ext4"
-    }
-
-    fn try_parse(&self, ctx: &DetectCtx<'_>) -> anyhow::Result<Option<Vec<Partition>>> {
-        if ctx.sector_size == 0 || ctx.head.len() < EXT_MAGIC_OFFSET + 2 {
-            return Ok(None);
-        }
-        if ctx.head[EXT_MAGIC_OFFSET] != 0x53 || ctx.head[EXT_MAGIC_OFFSET + 1] != 0xEF {
-            return Ok(None);
-        }
-        let length_lba = ctx.size / ctx.sector_size as u64;
-        Ok(Some(vec![Partition {
-            id: 0,
-            kind: PartitionKind::Ext4,
-            start_lba: 0,
-            length_lba,
-            label: None,
-            unique_guid: None,
-            amiga_geometry: None,
-            member_of: None,
-        }]))
-    }
+/// True when `bytes`, read from the start of a volume, carry the ext magic.
+pub(super) fn has_ext_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= EXT_MAGIC_OFFSET + 2
+        && bytes[EXT_MAGIC_OFFSET] == 0x53
+        && bytes[EXT_MAGIC_OFFSET + 1] == 0xEF
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::evidence::partitions::{detect_partitions, test_support::BufSource};
+    use crate::core::evidence::partitions::{
+        detect_partitions, test_support::BufSource, PartitionKind,
+    };
 
     fn build_ext4_image(total_sectors: usize, sector_size: usize) -> Vec<u8> {
         let mut buf = vec![0u8; total_sectors * sector_size];

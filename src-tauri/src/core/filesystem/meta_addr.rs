@@ -72,16 +72,6 @@ impl MetaAddrKind {
     }
 }
 
-/// Resolved four-tuple address. `image_id` stands in for `imagePath`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MetaAddr {
-    pub image_id: String,
-    pub vol_id: i64,
-    pub meta_addr: i64,
-    pub meta_addr_high: i64,
-}
-
 /// `QueryFileSt` analog: everything a content read needs. `nid` is the
 /// adapter node id when known; otherwise the address (plus `full_path` for
 /// path-addressed filesystems) must resolve it.

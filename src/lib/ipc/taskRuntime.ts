@@ -190,10 +190,6 @@ export function taskCancel(args: { taskId: string }): Promise<void> {
   return invokeCmd<void>('task_cancel', args);
 }
 
-export function taskStatus(args: { taskId: string }): Promise<TaskEntry | null> {
-  return invokeCmd<TaskEntry | null>('task_status', args);
-}
-
 /**
  * Tasks shown in the task center. Omit `imageId` to include all evidence sources. Tasks without an
  * evidence source are always listed.

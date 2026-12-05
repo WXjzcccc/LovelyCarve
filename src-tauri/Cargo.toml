@@ -64,8 +64,6 @@ desktop = [
     "dep:tauri-plugin-fs",
     "dep:tauri-build",
 ]
-# Legacy DLL probes only; production ReFS always uses the Rust reader.
-refs-dll-oracle = []
 qrcode-wechat = [
     "dep:opencv",
     "opencv/objdetect",
@@ -95,10 +93,6 @@ bitlocker = { package = "bitlocker-core", path = "vendor/bitlocker" }
 btrfs-diskformat = { path = "vendor/btrfs-diskformat", features = ["std"] }
 byteorder = "1.5.0"
 bytes = "1.12.1"
-# Pure Rust spreadsheet parsing for the native preview. Read values and sheet visibility for XLSX,
-# XLSM, XLSB, XLS, and ODS, plus merged cells for XLSX and XLS. The `dates` feature enables
-# rendering `ExcelDateTime` values as dates. umya-spreadsheet supplies rich styles below.
-calamine = { version = "0.36.1", default-features = false, features = ["dates"] }
 # Immutable columnar files of a case's event lists: timeline segments and search hit chunks.
 case-columns = { package = "case-columns-core", path = "vendor/case-columns" }
 
@@ -264,11 +258,6 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 ubidump = { path = "vendor/ubidump" }
 udif = { path = "vendor/udif", features = ["parallel"] }
-# Rich styles for the native XLSX and XLSM preview: fonts, fills, borders, alignment, number
-# formats, and RGB resolution of theme colors with tint. umya-spreadsheet complements calamine's
-# value parser and is pure Rust. Version 3.0 does not gate the encryption and imagesize
-# dependencies, so `default-features=false` does not save them.
-umya-spreadsheet = "3.1.0"
 # Column widths for lovelycarve-cli help and prompts. Full-width CJK characters occupy two columns.
 # This is already in the dependency tree.
 unicode-width = "0.2.2"
@@ -321,14 +310,11 @@ tauri-build = { version = "2.7.2", features = [], optional = true }
 ad1 = { package = "ad1-core", path = "vendor/ad1", features = ["testfix"] }
 # The HFS+ tests build images with the reader's image builder.
 hfsplus = { path = "vendor/hfsplus", features = ["testutil"] }
-# ReFS replacement candidates are probe-only until real-image parity is demonstrated.
-librefs-rust = { package = "librefs", version = "=0.1.0", default-features = false, features = ["std", "sha2"] }
 # Independent MD5 oracle for tests and filesystem probes.
 md-5 = "0.11.0"
 # Independent XPRESS codec for tests of the one WOF files are read with.
 ms-compress = { version = "=0.2.0", default-features = false, features = ["xpress"] }
-refs-core = "=0.1.0"
-syn = { version = "3.0.8", features = ["full"] }
+syn ={ version = "3.0.8", features = ["full"] }
 # Plugin tests serve entry points over in-memory pipes (SyncIoBridge).
 tokio-util = { version = "0.7.20", features = ["io-util", "rt"] }
 
@@ -413,8 +399,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-# Keep unwinding in release builds so `core::xlsx_table` can catch panics raised by umya-spreadsheet
-# on hostile or malformed XLSX files. Fall back to values without styles if one file fails.
+# Keep unwinding in release builds: carving workers, filesystem session threads, the Realm preview
+# and CLI batch requests catch panics raised by hostile or malformed evidence and report a failure
+# instead of ending the process.
 panic = "unwind"
 codegen-units = 1
 lto = true
@@ -774,11 +761,6 @@ path = "examples/evidence/probe_raid_nometa.rs"
 [[example]]
 name = "probe_refs"
 path = "examples/filesystem/probe_refs.rs"
-
-[[example]]
-name = "probe_refs_rust"
-path = "examples/filesystem/probe_refs_rust.rs"
-required-features = ["refs-dll-oracle"]
 
 [[example]]
 name = "probe_refs_snapshot"

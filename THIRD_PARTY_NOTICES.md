@@ -318,17 +318,9 @@ The production Rust reader at `src-tauri/vendor/refs-reader` ports parsing
 algorithms from Erik Larsson's refsprogs, with b3nguang's stream additions,
 revision `391c1bd56986142fc359288b7d2cb41cb3eb3680` (GPL-2.0-or-later).
 The upstream GPL text is retained in that crate's `LICENSE`; its `ORIGIN.md`
-records source provenance and validated scope. Production ReFS reads use this
-crate; the legacy DLL is retained only for explicit comparison builds.
-
-`probe_refs_rust` uses the unmodified crates.io releases `refs-core` 0.1.0
-(SecurityRonin/refs-forensic, Apache-2.0, Albert Hui and contributors) and
-`librefs` 0.1.0 (MIT, Copyright (c) 2026 eWloYW8). The MIT terms reproduced
-in the Digler section below also apply to `librefs`; the Apache-2.0 terms
-are reproduced in the EWF section. Exact package checksums are recorded in
-`src-tauri/Cargo.lock`. These candidates are not used by the desktop/CLI
-ReFS adapter. Public disk images remain untracked under `fixtures/`; their
-sources and hashes are recorded in `docs/formats/REFS.md`.
+records source provenance and validated scope. ReFS reads use this crate.
+Public disk images remain untracked under `fixtures/`; their sources and
+hashes are recorded in `docs/formats/REFS.md`.
 
 ## ios-backup-core / ios-backup-forensic (SecurityRonin)
 

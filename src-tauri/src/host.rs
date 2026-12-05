@@ -32,10 +32,6 @@ impl<'r, T: Send + Sync + 'static> State<'r, T> {
     pub fn new(inner: &'r T) -> Self {
         Self(inner)
     }
-
-    pub fn inner(&self) -> &'r T {
-        self.0
-    }
 }
 
 impl<T: Send + Sync + 'static> Deref for State<'_, T> {

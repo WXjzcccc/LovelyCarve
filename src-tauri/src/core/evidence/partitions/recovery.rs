@@ -7,7 +7,8 @@ use apfs::object::{ObjectHeader, OBJECT_TYPE_OMAP};
 use ntfs_core::{apply_fixup, parse_attributes, FileName, MftRecordHeader};
 use tokio_util::sync::CancellationToken;
 
-use super::volume_probe::{apfs_superblock, has_ext_magic, has_ntfs_oem};
+use super::ext4::has_ext_magic;
+use super::volume_probe::{apfs_superblock, has_ntfs_oem};
 use super::{DetectCtx, Partition, PartitionKind, PartitionSlice, SectorSource};
 use crate::core::common::error::Failure;
 

@@ -1,7 +1,6 @@
 # ReFS
 
-ReFS 由本地的纯 Rust crate `refs-reader` 读取。桌面、CLI、只读挂载和快照构建都不加载或分发 `librefs-13.dll`；
-旧 DLL 及其 FFI 代码只在显式的 `refs-dll-oracle` 特性下编译，用作对照工具，正式读取路径不会回退到 DLL。
+ReFS 由本地的纯 Rust crate `refs-reader` 读取，桌面、CLI、只读挂载和快照构建都不依赖任何 DLL。
 节点 ID 沿用 `refs:` / `refs-snap:` 前缀。
 
 ## 实现范围
@@ -26,7 +25,7 @@ ReFS 由本地的纯 Rust crate `refs-reader` 读取。桌面、CLI、只读挂�
 提交 `391c1bd56986142fc359288b7d2cb41cb3eb3680`，包含 Erik Larsson 的 refsprogs 解析逻辑与命名流扩展。
 crate 保留 GPL-2.0-or-later 的 `LICENSE` 和 `ORIGIN.md`，许可说明见 [第三方声明](../../THIRD_PARTY_NOTICES.md)。
 
-选型时评估过以下现成的 Rust 实现，在相同镜像上均不能满足需求，只作为探针的开发依赖保留：
+选型时评估过以下现成的 Rust 实现，在相同镜像上均不能满足需求：
 
 | 候选 | 来源 | 结果 |
 | --- | --- | --- |
@@ -74,32 +73,25 @@ forefst 独立恢复比对，另有 923 个 ADS 的完整长度与 SHA-256 一�
 被忽略的目录中运行，没有复制进本项目。extent 的 WRITTEN / HOLE 标志、MACB 时间字段和 CoW 共享块的解释参考了该项目的
 磁盘结构分析，并以真实字节和独立哈希验证。
 
-旧 DLL 无法挂载 64 KiB 镜像；在 4 KiB 镜像上只能列出 599 项 / 73 个目录，另有 10 项目录、链接或短读错误。一个
-149 MiB 的预分配文件暴露出 DLL 没有处理未写入 extent：DLL 的哈希为
+移植来源的 C 实现（`librefs-13.dll`）无法挂载 64 KiB 镜像；在 4 KiB 镜像上只能列出 599 项 / 73 个目录，另有 10 项目录、
+链接或短读错误。一个 149 MiB 的预分配文件暴露出它没有处理未写入 extent：它读出的哈希为
 `8c63cbc67d8ff5481e01ea2f42ec770669239811932e294a8b286a879845a269`，Rust 读取器与独立解析器一致的哈希为
-`c7d96f97bfab0380aa99d8c0c8ffdec69715d637febcc74e5e83cc8292ecb664`。读取器不会为了与旧 DLL 一致而输出未写入区间中的残留数据。
+`c7d96f97bfab0380aa99d8c0c8ffdec69715d637febcc74e5e83cc8292ecb664`。读取器不会为了与 C 实现一致而输出未写入区间中的残留数据。
 
 checkpoint 位置：4 KiB 镜像为物理块 123892 / sequence 617，64 KiB 为 15637 / 161，快照镜像为 5368580 / 265。
 偏移表按磁盘字段定位，修正了旧 C 实现中 SHA-256 引用布局与物理 checkpoint 地址的问题。
 
 ## 复现
 
-`probe-refs` 配方在 `src-tauri` 目录下运行，镜像与输出路径请使用绝对路径；`--output` 以 `create_new` 创建文件，重复运行需换新的报告名。
-`--backend all|dll|refs-core|librefs|ported` 默认为 `all`，候选失败时保留原始错误并返回非零；`ported` 的完整读取会核对读出长度与声明大小。
-
 ```powershell
 just test-vendor refs-reader
 just clippy-vendor refs-reader
-just probe-refs <镜像绝对路径> --backend ported --walk --output <新报告.json>
-just probe-refs <快照镜像绝对路径> --backend ported --walk --file /testsnapshots/test.txt --output <新报告.json>
 $env:REFS_RUST_IMAGE = '<4 KiB 镜像路径>'
-just test --jobs 1 --lib production_reader_traverses_streams_and_seeks_without_the_dll -- --ignored
+just test --jobs 1 --lib production_reader_traverses_streams_and_seeks -- --ignored
 $env:REFS_RUST_SNAPSHOT_IMAGE = '<2 TiB 快照镜像路径>'
 just test --jobs 1 --lib production_snapshot_streams_keep_versions_ranges_and_partial_output_contracts -- --ignored
-$env:REFS_ORACLE_IMAGE = '<4 KiB 镜像路径>'
-just test-refs-oracle --jobs 1 -- --ignored
 ```
 
-`just test-vendor refs-reader` 覆盖结构、extent、短读、稀疏、版本隔离、流描述符与时间；`just test-refs-oracle` 的忽略测试在 4 KiB 镜像上与 DLL 对照，
-并断言未写入区间采用独立解析器确认的结果。设置上述环境变量后，应用层测试还会核对普通文件的完整哈希、随机范围与 EOF，
-2 TiB 镜像中 10 个快照版本的哈希与 `refs-snap` 范围读取，以及卷遍历结果与实时目录的一致性。
+`just test-vendor refs-reader` 覆盖结构、extent、短读、稀疏、版本隔离、流描述符与时间。设置上述环境变量后，应用层测试还会
+核对普通文件的完整哈希、随机范围与 EOF，2 TiB 镜像中 10 个快照版本的哈希与 `refs-snap` 范围读取，以及卷遍历结果与实时目录
+的一致性。

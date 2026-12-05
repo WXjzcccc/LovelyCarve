@@ -49,7 +49,7 @@ if ($LASTEXITCODE -ne 0) { throw "upx failed (exit $LASTEXITCODE)" }
 
 # Bundle the runtime DLLs flat next to the exe (same set as bundle.resources).
 Get-ChildItem -LiteralPath $binaries -Filter '*.dll' -File | Where-Object {
-    $_.Name -notin @('libewf.dll', 'libvmdk.dll', 'libbde.dll', 'libvhdi.dll', 'librefs-13.dll', 'bzip2.dll', 'zlib.dll') -and
+    $_.Name -notin @('libewf.dll', 'libvmdk.dll', 'libbde.dll', 'libvhdi.dll', 'bzip2.dll', 'zlib.dll') -and
     ($QrOcr -or $_.Name -ne 'opencv_world4130.dll')
 } | Copy-Item -Destination $stage -Force
 # Native components (the inference DLL) from target\release: the same set

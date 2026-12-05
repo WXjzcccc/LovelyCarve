@@ -270,10 +270,6 @@ impl FlatFileFilter {
                 .collect(),
         }
     }
-
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 /// `items` contains one page with paths relative to the query root. `total` is the matched count

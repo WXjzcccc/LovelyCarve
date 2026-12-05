@@ -40,7 +40,6 @@ impl<V> Drop for RunRegistration<V> {
 #[derive(Debug, Clone)]
 pub struct GlobalSearchRunState {
     pub image_id: String,
-    pub started_ms: i64,
     pub files_done: u64,
     pub files_total: u64,
     pub hits: u64,
@@ -51,7 +50,6 @@ pub struct GlobalSearchRunState {
 /// callbacks update counts, and `timeline.db` holds the authoritative outcome.
 #[derive(Debug, Clone)]
 pub struct TimelineBuildRunState {
-    pub started_ms: i64,
     pub done: u64,
     pub total: u64,
     pub rows: u64,

@@ -161,12 +161,6 @@ export interface TimelineProgress {
   rows: number;
 }
 
-/** Evidence timeline's time range. Null if the timeline has no rows. */
-export interface TimelineRange {
-  start_time: number;
-  end_time: number;
-}
-
 /** Result of `timeline_export`, which writes a CSV. */
 export interface TimelineExportResult {
   output_path: string;
@@ -210,11 +204,6 @@ export function timelineDatas(args: {
   order?: 'asc' | 'desc';
 }): Promise<TimelineDataPage> {
   return invokeCmd<TimelineDataPage>('timeline_datas', args);
-}
-
-/** Evidence timeline time range, given by the minimum and maximum values of `tl_time`. */
-export function timelineRange(args: { imageId: ImageId }): Promise<TimelineRange | null> {
-  return invokeCmd<TimelineRange | null>('timeline_range', args);
 }
 
 /** Export to CSV using the same filters as the detail table. */

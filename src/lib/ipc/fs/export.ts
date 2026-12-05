@@ -43,16 +43,6 @@ export interface FsExportDirSummary {
   read_faults_detected: boolean;
 }
 
-export interface FsExportDirProgress {
-  task_id: string;
-  files_done: number;
-  dirs_done: number;
-  bytes_written: number;
-  skipped: number;
-  skipped_deleted: number;
-  current_path: string | null;
-}
-
 export type ExportDirMode = 'tree' | 'zip';
 
 /**

@@ -26,7 +26,7 @@ $stage = Join-Path $distRoot $packageName
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item -LiteralPath $executable -Destination $stage
 Get-ChildItem -LiteralPath (Join-Path $Root $runtimeDir) -Filter '*.dll' -File | Where-Object {
-    $_.Name -notin @('libewf.dll', 'libvmdk.dll', 'libbde.dll', 'libvhdi.dll', 'librefs-13.dll', 'bzip2.dll', 'zlib.dll') -and
+    $_.Name -notin @('libewf.dll', 'libvmdk.dll', 'libbde.dll', 'libvhdi.dll', 'bzip2.dll', 'zlib.dll') -and
     ($capabilities.qrcode -or $_.Name -ne 'opencv_world4130.dll')
 } | Copy-Item -Destination $stage
 # Native components (the inference DLL) the release build put beside the CLI.

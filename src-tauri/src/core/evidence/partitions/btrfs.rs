@@ -1,15 +1,11 @@
-//! Btrfs whole-device detection.
+//! Btrfs device superblocks.
 //!
-//! Sits at the end of the `PARSERS` table in `partitions.rs` so it only fires
-//! when no real partition table claimed the disk. Reads the primary
-//! superblock at byte offset `0x10000` and validates the 8-byte
-//! `_BHRfS_M` magic at internal offset `0x40`. Synthesizes a single
-//! whole-device `Partition` so the rest of the pipeline can treat the bare
-//! filesystem the same way as a partitioned one.
+//! Reads the primary superblock at byte offset `0x10000` of one device and
+//! checks its `_BHRfS_M` magic, identity, geometry and checksum, so the
+//! members of a multi-device filesystem can be matched and assembled. A bare
+//! Btrfs device is recognised by `volume_probe::BtrfsProbe`.
 
-use crate::core::evidence::partitions::{
-    DetectCtx, PartParser, Partition, PartitionKind, BTRFS_MAGIC, BTRFS_PRIMARY_SUPERBLOCK,
-};
+use crate::core::evidence::partitions::{BTRFS_MAGIC, BTRFS_PRIMARY_SUPERBLOCK};
 
 use super::SectorSource;
 use crate::core::common::error::Failure;
@@ -168,39 +164,12 @@ fn read_u32(bytes: &[u8], offset: usize) -> anyhow::Result<u32> {
     field(bytes, offset).map(u32::from_le_bytes)
 }
 
-pub struct BtrfsParser;
-
-impl PartParser for BtrfsParser {
-    fn name(&self) -> &'static str {
-        "btrfs"
-    }
-
-    fn try_parse(&self, ctx: &DetectCtx<'_>) -> anyhow::Result<Option<Vec<Partition>>> {
-        if ctx.sector_size == 0 || ctx.size < BTRFS_PRIMARY_SUPERBLOCK + 0x48 {
-            return Ok(None);
-        }
-        let probe = ctx.source.read(BTRFS_PRIMARY_SUPERBLOCK, 0x100)?;
-        if probe.len() < 0x48 || &probe[0x40..0x48] != BTRFS_MAGIC {
-            return Ok(None);
-        }
-        let length_lba = ctx.size / ctx.sector_size as u64;
-        Ok(Some(vec![Partition {
-            id: 0,
-            kind: PartitionKind::Btrfs,
-            start_lba: 0,
-            length_lba,
-            label: None,
-            unique_guid: None,
-            amiga_geometry: None,
-            member_of: None,
-        }]))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::evidence::partitions::{detect_partitions, test_support::BufSource};
+    use crate::core::evidence::partitions::{
+        detect_partitions, test_support::BufSource, PartitionKind,
+    };
 
     fn build_btrfs_image(total_sectors: usize, sector_size: usize) -> Vec<u8> {
         let mut buf = vec![0u8; total_sectors * sector_size];

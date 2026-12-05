@@ -274,11 +274,6 @@ impl Lookup {
         &self.parent
     }
 
-    /// The name being looked up.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
     /// Consider one entry of the directory. At the evidence root an entry
     /// also answers to its ID; a name equal to another entry's ID counts as
     /// a duplicate instead of silently choosing either.

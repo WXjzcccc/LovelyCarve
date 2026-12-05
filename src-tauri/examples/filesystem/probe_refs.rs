@@ -1,18 +1,14 @@
-//! Quick ReFS-volume probe via the librefs-13.dll FFI shim.
+//! Quick ReFS-volume probe through the Rust reader.
 //!
 //! Usage:
 //!   cargo run --example probe_refs -- <image> [path]
 //!
 //! The probe loads `<image>` (raw / E01 / VMDK — anything `DiskImage`
 //! understands), finds the first `PartitionKind::Refs` partition,
-//! opens it through `core::filesystem::volumes::refs::RefsVolume` (which mounts via
-//! `sys_device_open_callbacks` — no temp file, no Dokan), lists either
+//! opens it through `core::filesystem::volumes::refs::RefsVolume` (which
+//! reads the partition in place — no temp file, no Dokan), lists either
 //! the volume root or `<path>` if supplied, and reads the first 256
 //! bytes of any regular file encountered for a sanity check.
-//!
-//! Bring the matching DLL on the loader path (the repo root or
-//! `target/<profile>/examples/` are picked up automatically by the
-//! `dll_search_path` helper in `core::platform::ffi::common`).
 
 use std::env;
 use std::sync::Arc;

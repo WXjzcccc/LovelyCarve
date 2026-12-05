@@ -1,7 +1,3 @@
-export function truncateText(value: string, maxLength: number): string {
-  return value.length > maxLength ? `${value.slice(0, maxLength)}...` : value;
-}
-
 export function formatBytes(value: number, fractionDigits = 1): string {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(fractionDigits)} KB`;

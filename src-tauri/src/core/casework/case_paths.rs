@@ -84,14 +84,6 @@ pub enum EvidenceDb {
 }
 
 impl EvidenceDb {
-    pub const ALL: [Self; 5] = [
-        Self::Facts,
-        Self::Records,
-        Self::Analysis,
-        Self::Timeline,
-        Self::Search,
-    ];
-
     pub fn file_name(self) -> &'static str {
         match self {
             Self::Facts => "facts.db",

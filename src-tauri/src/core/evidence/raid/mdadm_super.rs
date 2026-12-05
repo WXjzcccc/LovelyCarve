@@ -346,8 +346,6 @@ pub fn format_uuid(uuid: &[u8; 16]) -> String {
 /// `partitions.rs`: each impl knows where its version lives on a member
 /// device, reads that region through `SectorSource` and decodes it.
 pub trait MdadmSuperblockProbe: Sync {
-    /// Version label used in diagnostics (`"1.2"`, `"0.90"`, …).
-    fn version(&self) -> &'static str;
     /// Sector where this version's superblock lives on a device of
     /// `device_sectors`, or `None` when the device is too small to hold it.
     fn super_sector(&self, device_sectors: u64) -> Option<u64>;
@@ -364,10 +362,6 @@ struct V1Probe {
 }
 
 impl MdadmSuperblockProbe for V1Probe {
-    fn version(&self) -> &'static str {
-        self.version
-    }
-
     fn super_sector(&self, device_sectors: u64) -> Option<u64> {
         match self.version {
             "1.2" => Some(8),
@@ -385,10 +379,6 @@ impl MdadmSuperblockProbe for V1Probe {
 struct V090Probe;
 
 impl MdadmSuperblockProbe for V090Probe {
-    fn version(&self) -> &'static str {
-        "0.90"
-    }
-
     fn super_sector(&self, device_sectors: u64) -> Option<u64> {
         v090_super_sector(device_sectors)
     }

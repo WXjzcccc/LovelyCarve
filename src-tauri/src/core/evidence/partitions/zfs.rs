@@ -1,9 +1,7 @@
 //! Probe ZFS leaf labels at both ends of a bounded volume.
 
 use crate::core::evidence::image::DiskImage;
-use crate::core::evidence::partitions::{
-    DetectCtx, PartParser, Partition, PartitionKind, PartitionSlice, SectorSource,
-};
+use crate::core::evidence::partitions::{DetectCtx, Partition, PartitionSlice, SectorSource};
 use anyhow::{ensure, Context};
 use std::{io, sync::Arc};
 use zfs_rs::label::{
@@ -111,35 +109,12 @@ pub(super) fn probe_zfs(ctx: &DetectCtx<'_>) -> anyhow::Result<Option<u64>> {
     Ok(None)
 }
 
-pub struct ZfsParser;
-
-impl PartParser for ZfsParser {
-    fn name(&self) -> &'static str {
-        "zfs"
-    }
-
-    fn try_parse(&self, ctx: &DetectCtx<'_>) -> anyhow::Result<Option<Vec<Partition>>> {
-        if ctx.sector_size == 0 || probe_zfs(ctx)?.is_none() {
-            return Ok(None);
-        }
-        let length_lba = ctx.size / ctx.sector_size as u64;
-        Ok(Some(vec![Partition {
-            id: 0,
-            kind: PartitionKind::Zfs,
-            start_lba: 0,
-            length_lba,
-            label: None,
-            unique_guid: None,
-            amiga_geometry: None,
-            member_of: None,
-        }]))
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::core::evidence::partitions::{detect_partitions, test_support::BufSource};
+    use crate::core::evidence::partitions::{
+        detect_partitions, test_support::BufSource, PartitionKind,
+    };
 
     use sha2::{Digest, Sha256};
 

@@ -1,4 +1,4 @@
-//! Verify ReFS file-snapshot recovery via the new librefs stream APIs.
+//! Verify ReFS file-snapshot recovery through the ReFS reader's stream APIs.
 //!
 //! Usage:
 //!   cargo run --example probe_refs_snapshot -- <image>

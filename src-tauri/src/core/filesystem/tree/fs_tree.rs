@@ -36,9 +36,7 @@ pub(crate) use crate::core::filesystem::tree::fs_tree_ntfs::{
     ntfs_deleted_snapshot_for_listing, ntfs_lvm_root_children, ntfs_root_children,
     open_ntfs_for_source,
 };
-pub use crate::core::filesystem::tree::fs_tree_ntfs::{
-    ntfs_usn_journal, open_ntfs_volume_for_key, prefetch_ntfs_deleted_snapshots,
-};
+pub use crate::core::filesystem::tree::fs_tree_ntfs::{ntfs_usn_journal, open_ntfs_volume_for_key};
 pub use crate::core::filesystem::tree::fs_tree_read::stream_file_chunks;
 pub use crate::core::filesystem::tree::fs_tree_read::{
     file_stat, read_file, read_file_limited, read_file_range,
@@ -229,12 +227,10 @@ const EXT4_ROOT_INODE: u64 = 2;
 /// *every* directory listing. For ext4 that re-parses the superblock plus
 /// every block-group descriptor (`Ext4::load`), and for LVM-backed ext4 also
 /// re-reads the 4 MiB LVM metadata (≈18 min for ~150k entries on a 38 GiB
-/// Ubuntu LVM root). For ReFS it re-runs `fsapi_volume_mount` — rebuilding
-/// librefs' block map and discarding its warm node LRU — once per directory.
-/// (ReFS now has its own single-pass fast path in
-/// [`crate::core::catalog::snapshot::volume_snapshot_refs`], mirroring NTFS/APFS/Btrfs; this
-/// cached walker is only its fallback when the loaded DLL predates the
-/// `fsapi_volume_walk_tree` export.) The same per-open tax hits UFS (re-parses
+/// Ubuntu LVM root). For ReFS it re-mounts the volume and discards its
+/// directory cache once per directory; volume indexes walk ReFS in a single
+/// pass instead ([`crate::core::catalog::snapshot::volume_snapshot_refs`],
+/// mirroring NTFS/APFS/Btrfs). The same per-open tax hits UFS (re-parses
 /// the superblock + every cylinder group, ~30–60 ms), XFS (~5–15 ms), SquashFS
 /// (re-decompresses the inode/dir tables), FAT and exFAT (re-read the whole FAT
 /// region) and APFS (checkpoint scan + dual OMAP B-tree lookups). This walker

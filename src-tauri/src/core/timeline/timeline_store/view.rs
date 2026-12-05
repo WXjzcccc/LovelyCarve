@@ -10,7 +10,7 @@ use case_columns::timeline::{
 };
 use case_columns::TextMatcher;
 
-use super::manifest::{self, Manifest, SegmentRecord};
+use super::manifest::{self, Manifest};
 use super::{
     data_type_name, open_reader, TimelineBucket, TimelineDataPage, TimelinePageQuery,
     TimelineQuery, TimelineRow, TimelineTypeGroup, TimelineTypeInfo,
@@ -83,11 +83,6 @@ impl TimelineView {
 
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
-    }
-
-    /// The base segment's manifest row.
-    pub fn base(&self) -> Option<&SegmentRecord> {
-        self.manifest.base()
     }
 
     fn refs(&self) -> Vec<&Segment> {

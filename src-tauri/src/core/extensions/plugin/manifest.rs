@@ -78,16 +78,6 @@ pub enum AnalyzerScope {
     Files,
 }
 
-impl AnalyzerScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Target => "target",
-            Self::Evidence => "evidence",
-            Self::Files => "files",
-        }
-    }
-}
-
 /// A validated package descriptor (see the module docs).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginManifest {

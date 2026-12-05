@@ -1,17 +1,16 @@
-//! Whole-device FAT12 / FAT16 / FAT32 detection.
+//! FAT12 / FAT16 / FAT32 boot-sector validation and FAT32 geometry recovery.
 //!
 //! USB flash images are often "superfloppy" volumes with no MBR/GPT wrapper.
 //! Some forensic samples also have a damaged primary boot sector while the
-//! FAT32 backup boot sector remains intact, so this parser accepts either the
-//! primary BPB at sector 0 or the standard FAT32 backup at sector 6.
+//! FAT32 backup boot sector remains intact, so `volume_probe::FatProbe`
+//! accepts the primary BPB at sector 0, the standard FAT32 backup at sector 6,
+//! or the geometry recovered from FSInfo, the FAT and the root directory.
 
 use std::io::{Cursor, SeekFrom};
 
 use binrw::BinRead;
 
-use crate::core::evidence::partitions::{
-    DetectCtx, PartParser, Partition, PartitionKind, SectorSource,
-};
+use crate::core::evidence::partitions::{PartitionKind, SectorSource};
 
 const BOOT_SECTOR_LEN: usize = 512;
 pub(crate) const FAT32_BACKUP_BOOT_SECTOR: u64 = 6;
@@ -24,8 +23,6 @@ const FAT32_ROOT_CLUSTER: u32 = 2;
 const FAT32_SCAN_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
 const FAT32_MAX_RESERVED_SECTORS: u64 = u16::MAX as u64;
 const FAT32_MIN_CLUSTERS: u64 = 65_525;
-
-pub struct FatParser;
 
 #[derive(Debug, BinRead)]
 #[br(little)]
@@ -42,58 +39,6 @@ struct FatBootSector {
     #[br(seek_before = SeekFrom::Start(32))]
     total_sectors_32: u32,
     fat_sectors_32: u32,
-}
-
-impl PartParser for FatParser {
-    fn name(&self) -> &'static str {
-        "fat"
-    }
-
-    fn try_parse(&self, ctx: &DetectCtx<'_>) -> anyhow::Result<Option<Vec<Partition>>> {
-        let primary = ctx.head.get(..BOOT_SECTOR_LEN).unwrap_or(ctx.head);
-        if let Some(kind) = detect_valid_fat_boot_sector(primary, ctx.size) {
-            return Ok(Some(vec![whole_device_partition(
-                kind,
-                ctx.size,
-                ctx.sector_size,
-            )]));
-        }
-
-        let backup_offset = FAT32_BACKUP_BOOT_SECTOR.saturating_mul(ctx.sector_size as u64);
-        if backup_offset + BOOT_SECTOR_LEN as u64 <= ctx.size {
-            let backup = ctx.source.read(backup_offset, BOOT_SECTOR_LEN)?;
-            if let Some(kind) = detect_valid_fat_boot_sector(&backup, ctx.size) {
-                return Ok(Some(vec![whole_device_partition(
-                    kind,
-                    ctx.size,
-                    ctx.sector_size,
-                )]));
-            }
-        }
-
-        if recover_fat32_boot_sector(ctx.source, ctx.size, ctx.sector_size as u64)?.is_some() {
-            return Ok(Some(vec![whole_device_partition(
-                PartitionKind::Fat32,
-                ctx.size,
-                ctx.sector_size,
-            )]));
-        }
-
-        Ok(None)
-    }
-}
-
-fn whole_device_partition(kind: PartitionKind, size_bytes: u64, sector_size: usize) -> Partition {
-    Partition {
-        id: 0,
-        kind,
-        start_lba: 0,
-        length_lba: size_bytes / sector_size as u64,
-        label: None,
-        unique_guid: None,
-        amiga_geometry: None,
-        member_of: None,
-    }
 }
 
 pub(crate) fn detect_valid_fat_boot_sector(bytes: &[u8], image_size: u64) -> Option<PartitionKind> {

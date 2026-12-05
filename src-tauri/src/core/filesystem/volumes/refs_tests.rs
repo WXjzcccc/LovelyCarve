@@ -37,7 +37,7 @@ fn filetimes_keep_subseconds_and_pre_unix_dates() {
 
 #[test]
 #[ignore = "requires REFS_RUST_IMAGE pointing to either documented 4 KiB or 64 KiB fixture"]
-fn production_reader_traverses_streams_and_seeks_without_the_dll() -> Result<()> {
+fn production_reader_traverses_streams_and_seeks() -> Result<()> {
     let path = std::env::var_os("REFS_RUST_IMAGE").context("set REFS_RUST_IMAGE")?;
     let image = Arc::new(EvidenceSession::open(path)?);
     let partition = image

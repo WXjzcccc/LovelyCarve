@@ -312,7 +312,3 @@ export function imageExportRaw(args: {
 }): Promise<ImageExportResult> {
   return invokeCmd<ImageExportResult>('image_export_raw', args);
 }
-
-export function imageBadRegions(args: { imageId: ImageId }): Promise<Omit<ImageExportResult, 'bytes_written'>> {
-  return invokeCmd<Omit<ImageExportResult, 'bytes_written'>>('image_bad_regions', args);
-}

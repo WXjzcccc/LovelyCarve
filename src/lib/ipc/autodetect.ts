@@ -6,7 +6,6 @@
 // ends with `AUTODETECT_FINISHED_EVENT` (the report) or
 // `AUTODETECT_FAILED_EVENT` before its `task-lifecycle` registration goes.
 import { invokeCmd, type BackendAppError } from './client';
-import { onEvent, type UnlistenFn } from './events';
 import type { ImageId } from './ids';
 
 /** Evidence platform vocabulary, stored in `evidence.platform`. */
@@ -88,16 +87,4 @@ export interface AutoDetectFailure {
 /** Manually trigger detection and update the evidence row if a case is open. */
 export function autodetectEvidence(args: { imageId: ImageId }): Promise<AutoDetectReport> {
   return invokeCmd<AutoDetectReport>('autodetect_evidence', args);
-}
-
-export function onAutoDetectFinished(
-  handler: Parameters<typeof onEvent<AutoDetectReport>>[1],
-): Promise<UnlistenFn> {
-  return onEvent<AutoDetectReport>(AUTODETECT_FINISHED_EVENT, handler);
-}
-
-export function onAutoDetectFailed(
-  handler: Parameters<typeof onEvent<AutoDetectFailure>>[1],
-): Promise<UnlistenFn> {
-  return onEvent<AutoDetectFailure>(AUTODETECT_FAILED_EVENT, handler);
 }

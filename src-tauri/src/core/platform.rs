@@ -8,7 +8,6 @@ pub mod cpu_time;
     any(not(feature = "reader-library"), feature = "desktop", test)
 ))]
 pub mod dokan_mount;
-pub mod ffi;
 pub mod resources;
 #[cfg(windows)]
 pub mod windows_share;

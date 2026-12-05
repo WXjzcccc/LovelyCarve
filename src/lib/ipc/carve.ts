@@ -204,10 +204,6 @@ export function carveScanResume(args: { scanId: string }): Promise<CarveScanSnap
   return invokeCmd<CarveScanSnapshot>('carve_scan_resume', args);
 }
 
-export function carveLatestScan(args: { imageId: ImageId }): Promise<CarveScanSnapshot | null> {
-  return invokeCmd<CarveScanSnapshot | null>('carve_latest_scan', args);
-}
-
 export function carveResultsPage(args: {
   scanId: string;
   cursor?: string | null;

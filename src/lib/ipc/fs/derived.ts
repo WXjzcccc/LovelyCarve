@@ -58,15 +58,6 @@ export function fsIdentifyType(args: { imageId: ImageId; nodeId: NodeId; taskId:
 }
 
 /**
- * Read the persisted type identifications for this image from the case directory, keyed by node
- * ID. An absent case, missing results, or a corrupt store returns an empty map so browsing can
- * continue.
- */
-export function fsFtypeLoad(args: { imageId: ImageId }): Promise<Record<string, FsTypeIdent>> {
-  return invokeCmd<Record<string, FsTypeIdent>>('fs_ftype_load', args);
-}
-
-/**
  * Read type identifications for specific nodes. This hydrates directory pages and streamed batches
  * without sending the full image's type map over IPC at once. The backend caps the nodes per
  * request.
@@ -100,14 +91,6 @@ export interface StoredDigest {
   sha1?: string | null;
   sha256?: string | null;
   sm3?: string | null;
-}
-
-/**
- * Read this image's persisted hashes from the case directory, keyed by node ID. An absent case,
- * missing persisted results, or a corrupt store returns an empty map so browsing can continue.
- */
-export function fsDigestLoad(args: { imageId: ImageId }): Promise<Record<string, StoredDigest>> {
-  return invokeCmd<Record<string, StoredDigest>>('fs_digest_load', args);
 }
 
 /**

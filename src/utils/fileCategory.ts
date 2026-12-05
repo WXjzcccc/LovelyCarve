@@ -172,27 +172,6 @@ export type IconCategory =
   | 'other';
 
 /**
- * Metadata for the file category bar. Array order sets display order and `label` contains the
- * short Chinese name. `'other'` is last as the fallback. Both category filtering and list icon
- * colors (`FileNodeIcon`'s `cat-*` classes) use the same `IconCategory` values as
- * `iconCategoryOf`.
- */
-export const CATEGORY_META: { key: IconCategory; label: string }[] = [
-  { key: 'image', label: '图片' },
-  { key: 'video', label: '视频' },
-  { key: 'audio', label: '音频' },
-  { key: 'pdf', label: 'PDF' },
-  { key: 'document', label: '文档' },
-  { key: 'spreadsheet', label: '表格' },
-  { key: 'code', label: '代码/文本' },
-  { key: 'archive', label: '压缩包' },
-  { key: 'executable', label: '可执行' },
-  { key: 'database', label: '数据库' },
-  { key: 'email', label: '邮件' },
-  { key: 'other', label: '其他' },
-];
-
-/**
  * Categorize a filename by lowercasing its final extension and passing it to `iconCategoryOf`.
  * Files without an extension fall under `'other'`. This follows `FileNodeIcon`'s category
  * calculation. Callers handle directories separately.
