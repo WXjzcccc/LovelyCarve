@@ -43,6 +43,7 @@
 - 确认框的确认按钮写明动作与对象：「删除案件」「移除检材」「删除扫描记录」「删除搜索」「删除任务」「卸载插件包」。案件目录已不可读时，确认框标题改为「移除案件记录」，按钮为「移除记录」。
 - 扫描记录与搜索记录正在删除时，该行的删除按钮一直显示进度，不再只在鼠标悬停时出现；其他行的删除按钮提示「请等待当前删除完成」，恢复文件期间提示「恢复文件完成后可删除」。案件锁定时，「从案件移除」按钮提示「解锁案件后可移除」。
 - 从源码构建时，justfile 的配方由 182 个精简为 67 个：各 vendored crate 专用的测试、Clippy 与夹具配方并入 `just test-vendor <目录>` 和 `just clippy-vendor <目录>`。`test-vendor` 现在运行该 crate 的全部测试（此前只运行库测试）；`clippy-vendor` 检查全部目标，警告默认只报告，追加 `-- -D warnings` 时才算失败。夹具与 oracle 脚本直接用 `python scripts/…` 运行，`fmt-python` 并入 `fmt`，`bench-volume-index` 改为 `just run-example-fast benchmark_volume_index`。各格式文档写明了对应命令与参数。
+- CLI 代理技能改为用 `--jq` 读取结果：只取这一步需要的条目、字段、计数或 ID，保留 `nextCursor`、`truncated` 等分页标记，不再把整页输出交给 `ConvertFrom-Json` 或外部 jq。查找、内容搜索、SQLite、插件分析、时间线、哈希与 `rpc --list` 的示例都改用 `--jq`，并按真实输出核对过字段；`text` 用 `--jq` 一并输出编码、`hadErrors` 与 `nextOffset`；PVE 版本先搜索 dpkg 记录的起点再逐条解码，不再分页读完整个状态文件。另说明 Windows PowerShell 5.1 中 jq 字符串的引号写法。
 
 ### Fixed
 

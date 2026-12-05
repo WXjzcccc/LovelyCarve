@@ -1,13 +1,13 @@
 # lovelycarve-cli workflows
 
-Read the sections the task needs. `lovelycarve-cli` means the executable resolved in [SKILL.md](../SKILL.md). Examples use the case directory placeholder `"<case-dir>"`, the alias `nas` and placeholders for host paths and returned IDs; substitute actual values. Inline JSON uses POSIX shell quoting; in PowerShell save JSON to a UTF-8 file and pass `@<absolute-file-path>`. Every `lovelycarve-cli` line and batch request below is checked against the command tree; exact options are in [commands.md](commands.md).
+Read the sections the task needs. `lovelycarve-cli` means the executable resolved in [SKILL.md](../SKILL.md). Examples use the case directory placeholder `"<case-dir>"`, the alias `nas` and placeholders for host paths and returned IDs; substitute actual values. Inline JSON uses POSIX shell quoting; in PowerShell save JSON to a UTF-8 file and pass `@<absolute-file-path>`. `--jq` expressions are single-quoted with double-quoted strings inside, which PowerShell 7 passes unchanged; see [shells and quoting](#shells-quoting-and-git-bash) for Windows PowerShell 5.1. Every `lovelycarve-cli` line and batch request below is checked against the command tree; exact options are in [commands.md](commands.md).
 
 ## Contents
 
 - [Cases, evidence and the backend](#cases-evidence-and-the-backend)
   - [Links for the examiner](#links-for-the-examiner)
 - [Shells, quoting and Git Bash](#shells-quoting-and-git-bash)
-- [Pages and projection](#pages-and-projection)
+- [Pages, projection and jq](#pages-projection-and-jq)
 - [Batch requests](#batch-requests)
 - [The shell](#the-shell)
 - [Find and read files](#find-and-read-files)
@@ -85,7 +85,7 @@ A backend that ended without `case close` (a crash, a killed process, a restart)
 
 ```text
 lovelycarve-cli -C "<case-dir>" case link /nas/part:0/Users/alice/notes.txt --offset 1024 --length 16
-lovelycarve-cli -C "<case-dir>" --json case link /nas/@ntfs:part:0:42
+lovelycarve-cli -C "<case-dir>" case link /nas/@ntfs:part:0:42 --jq '.link'
 ```
 
 Put the link next to each finding a person will review. A link names the case by its uid and the node by ID, so it stays valid while the case and its indexes do; it carries no host paths. The desktop app cannot open a case while its backend runs: `case close` it before the examiner follows the links.
@@ -104,16 +104,20 @@ Git Bash / MSYS2 rewrites an argument that starts with `/` into a host path befo
 MSYS2_ARG_CONV_EXCL='*' 'D:/<skill-root>/bin/lovelycarve-cli.exe' -C 'D:/<case-dir>' grep /etc/passwd /nas/part:0
 ```
 
+A `--jq` expression is one argument: single-quote it and write jq strings in double quotes, as every example here does. PowerShell 7 and POSIX shells, Git Bash included, pass it unchanged. Windows PowerShell 5.1 strips double quotes inside an argument, so there `select(.kind == "file")` must be written `select(.kind == \"file\")`; a `usage` error naming an undefined function or variable where a quoted word stood usually means the quotes were lost.
+
 Use forward-slash absolute Windows paths (`D:/…`) for host files. Batch requests arrive on stdin, so their argv is never rewritten. To see how a line was parsed without running it, add `--dry-run`:
 
 ```text
 lovelycarve-cli --dry-run ls /nas/part:0 --limit 20
 ```
 
-## Pages and projection
+## Pages, projection and jq
 
-- `--json=<fields>` keeps only those fields of each list entry: `--json=name,path,kind,size,timestamps.modified`. Dot paths keep nesting. It applies to list results; on raw content (`cat`) it is refused before anything runs. Include identity (`path`, `id`) and the fields you need; include `timestampsOriginal` when comparing converted and source times.
-- `--jq <expression>` works with one-shot commands, including calls through a case backend. It implies JSON mode and runs after `--json=<fields>` when both are present. Each result is printed with a newline, with strings printed directly. Keep `nextCursor` when filtering a page, and check stderr and the exit code for incomplete results. The expression is compiled before the command runs; `halt`, `halt_error`, `debug`, `stderr`, `input`, `inputs`, imports and `@csv` / `@tsv` are not available.
+- `--json=<fields>` keeps only those fields of each list entry: `--json=name,path,kind,size,timestamps.modified`. Dot paths keep nesting. It applies to list results; on raw content (`cat`) it is refused before anything runs. Include identity (`path`, `id`) and the fields you need; include `timestampsOriginal` when comparing converted and source times. Use it for compact pages, and `--jq` for questions about a result.
+- `--jq <expression>` runs a jq program (the built-in jaq) over the command's JSON and prints each value it yields on its own line: strings as they are, other values as compact JSON (indented at a terminal). It works with every one-shot command, including calls a case backend serves, implies JSON mode and runs after `--json=<fields>`. The expression is compiled before the command runs, so a mistake fails with `usage` and nothing runs; `error("…")` in the program fails the command with exit 1, which turns a check into a guard. Left out: `halt`, `halt_error`, `debug`, `stderr`, `input`, `inputs` and imports; jaq has no `@csv` / `@tsv` (`join("\t")` builds a line). `batch` requests and `shell` lines refuse `--jq`.
+- The program sees only what the command returned: one `ls` page (its `total` counts the whole directory), the hits `grep` returned now, the first `--limit` matches per volume of `find`. Read every page first with `--all` where the command has it, or keep `nextCursor`, `nextOffset` or `truncated` in the output and continue. Exit 2 and the stderr warning belong to the command's result — unread sources, missing indexes, zero-filled bytes — and stay whatever the program prints; more results beyond the page or limit never raise them.
+- Shapes: lists keep entries in `items` beside `total`, `nextCursor` and `truncated`; `grep` adds `searches` (with each `searchId` and `matchedFileCount`) and `summary`; `analyze status` adds `summary` counts by state; `sqlite query` returns `columns` and `rows` of typed cells (`{kind, value}`); plugin records from `results rows` keep their fields in `values` and their provenance in `sources`. `--jq 'keys'` or `--jq '.items[0]'` shows a shape without printing everything.
 - `ls` pages hold `--limit` entries (1–5000, default 200). Follow `nextCursor` with `--cursor` until it is null, or read every page with `--all`; `results rows` pages the same way (`--limit` 1–500). Text follows `nextOffset` with `--offset`. `find` pages each volume with `--offset` / `--limit`; `search hits` and `timeline ls` use `--offset` / `--limit`; `sqlite query` returns `nextOffset`. Keep the scope, filters and order unchanged while paging.
 - `tree` walks at most `--depth` levels (≤ 128) and inspects at most `--limit` entries; `truncated: true` means the walk stopped early, not that a cursor follows. Narrow the subtree instead.
 - Prefer native filters (`ls --ext`, `ls --deleted`, `find --type`, `find --min-size`) over filtering a large page afterwards. A filtered page shows only that page: continue with `nextCursor` even when it filtered down to nothing. Report a deliberately bounded sample as a sample.
@@ -121,13 +125,18 @@ lovelycarve-cli --dry-run ls /nas/part:0 --limit 20
 ```text
 lovelycarve-cli -C "<case-dir>" --json=name,path,kind,size ls /nas/part:0/Users --limit 50
 lovelycarve-cli -C "<case-dir>" ls /nas/part:0/Users --limit 50 --cursor "<returned-next-cursor>"
+lovelycarve-cli -C "<case-dir>" ls /nas/part:0/Users --jq '.total'
+lovelycarve-cli -C "<case-dir>" ls /nas/part:0/etc --jq '{nextCursor, links: [.items[] | select(.kind == "symlink") | {path, linkTarget}]}'
+lovelycarve-cli -C "<case-dir>" ls /nas/part:0/var/log --all --jq '[.items[] | select(.kind == "file") | .name | split(".") | if length > 1 then last else "" end] | group_by(.) | map({ext: .[0], count: length})'
 ```
+
+The first two lines page a listing; the others count the entries, filter one page while keeping its cursor, and count every file of a directory by extension.
 
 ## Batch requests
 
 `lovelycarve-cli batch` reads one request per stdin line and writes one response per stdout line. A request is the command line itself, `{"id":"<unique id>","argv":[…]}`, so batches use the same commands and options as typed ones. Responses are `{"id":…,"result":…}`, `{"id":…,"error":…}`, or a `result` with a `warning` beside it for incomplete results. With a backend serving the case, every request goes to it; otherwise the batch process holds the case and evidence itself, so unlocks and scans in it last until stdin ends.
 
-- `-C`, `--image`, `-q` and `--events` belong to the `batch` process, not to its requests. `--json=fields`, `--tz`, `-y` and `--dry-run` work per request.
+- `-C`, `--image`, `-q` and `--events` belong to the `batch` process, not to its requests. `--json=fields`, `--tz`, `-y` and `--dry-run` work per request; `--jq` is refused, so the program reading the responses picks the values.
 - `{"$ref":"<id>#/<JSON pointer>"}` as an argv element takes a value from an earlier successful result, such as an address or a scan ID. A pending reference waits for its request; a failed or missing one fails the request that uses it.
 - `--jobs N` (1–64, default 1) overlaps read-only queries; anything that changes state is a barrier. Responses then arrive as requests finish: match them by `id`. A failed request does not stop the others.
 - Raw content comes back as hex, at most 16 MiB per request; read ranges with `--offset` / `--length`, or add `"output":"<new-host-file>"` to a request to save its result to a new file instead.
@@ -154,14 +163,14 @@ Choose a name search for names, paths, extensions or sizes, and a content search
 
 - `find <glob>` searches the volume indexes; `tree <dir> --name <text>` is a bounded walk for a substring of names.
 - `stat <path>` reads metadata; `stat --content` adds MIME, magic, entropy and data runs; `identify` detects the content type from the bytes. They answer different questions.
-- `text <path>` detects the encoding and returns decoded text from at most 2 MiB of source bytes (`--max-bytes`). While `nextOffset` is not null more follows: continue with `--offset <nextOffset>`. For exact bytes use `cat --offset --length`; use a parser (`sqlite`, `inspect`) when structure matters. QR and OCR need a full build (`system` reports them).
+- `text <path>` detects the encoding and returns decoded text from at most 2 MiB of source bytes (`--max-bytes`). While `nextOffset` is not null more follows: continue with `--offset <nextOffset>`. Text output prints the decoded text alone and says on stderr when more follows (`→ 还有更多：… --offset <n> …`) or bytes could not be decoded; `--jq '.text, {encoding, hadErrors, nextOffset}'` prints the text as it is and then one line with the encoding, `hadErrors` and where the next page starts. For exact bytes use `cat --offset --length`; use a parser (`sqlite`, `inspect`) when structure matters. QR and OCR need a full build (`system` reports them).
 
 ```text
 lovelycarve-cli -C "<case-dir>" tree /nas/part:0/Users --depth 4 --name report --limit 2000
-lovelycarve-cli -C "<case-dir>" find "report*.pdf" --under /nas/part:0/Users --type file --limit 50
+lovelycarve-cli -C "<case-dir>" find "report*.pdf" --under /nas/part:0/Users --type file --limit 50 --jq '{truncated, items: [.items[] | {path, id, size}]}'
 lovelycarve-cli -C "<case-dir>" stat "/nas/@<returned-file-node-id>"
-lovelycarve-cli -C "<case-dir>" text "/nas/@<returned-file-node-id>" --max-bytes 16384
-lovelycarve-cli -C "<case-dir>" text "/nas/@<returned-file-node-id>" --max-bytes 16384 --offset 16383
+lovelycarve-cli -C "<case-dir>" text "/nas/@<returned-file-node-id>" --max-bytes 16384 --jq '.text, {encoding, hadErrors, nextOffset}'
+lovelycarve-cli -C "<case-dir>" text "/nas/@<returned-file-node-id>" --max-bytes 16384 --offset 16383 --jq '.text, {encoding, hadErrors, nextOffset}'
 ```
 
 In the last line, use the `nextOffset` the previous page returned.
@@ -198,7 +207,7 @@ A relative target resolves against the link's directory. An absolute target reso
 If the text looks wrong, inspect a bounded `cat --offset --length` of the original bytes and the file's context before choosing an encoding, then decode again with `--encoding <label>` (a WHATWG label: `gbk`, `gb18030`, `big5`, `shift_jis`, `euc-kr`, `utf-16le`, …) on every page:
 
 ```text
-lovelycarve-cli -C "<case-dir>" text "/nas/@<returned-file-node-id>" --encoding gbk
+lovelycarve-cli -C "<case-dir>" text "/nas/@<returned-file-node-id>" --encoding gbk --jq '.text, {encoding, hadErrors, nextOffset}'
 ```
 
 Record the encoding used and whether the whole file or only some pages were decoded. `strings --encoding ascii|utf-8|utf-16le|utf-16be` extracts printable runs from binary files instead.
@@ -208,9 +217,11 @@ Record the encoding used and whether the whole file or only some pages were deco
 `sqlite tables` lists tables, views and indexes with row counts; `sqlite rows <db> <table>` pages records; `sqlite query <db> "<SELECT …>"` runs one read-only `SELECT` (or `WITH … SELECT`) with `?1`, `?2`… bound by repeated `--param`; `sqlite deleted` recovers deleted records from free pages, the journal and the WAL. A WAL beside the database is read automatically (`sidecars` lists it). Encrypted databases take `--passphrase @<file>` or `--raw-key @<file>`. Page a query with an `ORDER BY` that is unique, the same parameters and `--offset <nextOffset>`.
 
 ```text
-lovelycarve-cli -C "<case-dir>" sqlite tables /nas/part:0/data/msgstore.db
-lovelycarve-cli -C "<case-dir>" sqlite query /nas/part:0/data/msgstore.db "SELECT id, body FROM messages WHERE chat_id = ?1 ORDER BY id" --param 12 --limit 50
+lovelycarve-cli -C "<case-dir>" sqlite tables /nas/part:0/data/msgstore.db --jq '{sidecars, truncated}, (.tables[] | {name, kind, rowCount, columns: [.columns[].name]})'
+lovelycarve-cli -C "<case-dir>" sqlite query /nas/part:0/data/msgstore.db "SELECT id, body FROM messages WHERE chat_id = ?1 ORDER BY id" --param 12 --limit 50 --jq '{nextOffset, shortenedCells, columns}, (.rows[] | map(.value))'
 ```
+
+`sqlite tables` also returns each table's SQL and sample rows; the filter keeps the overview. Query rows are lists of typed cells (`{kind, value}`); `map(.value)` prints each row as a plain list under the column names.
 
 `inspect` parses SQLite, Realm, ZIP, CSV, executables (PE, ELF, Mach-O, ar), GGUF, Vim swap files, KeePass KDBX databases, Windows event logs (`evtx`: counts by level, source and event ID, recovered records, damage), registry hives (`registry`: header, root key, deleted keys, replayed transaction logs) and property lists (`plist`, keyed archives resolved); `--as` chooses the parser when the content type is ambiguous. `cat --member <path>` reads one member of a ZIP.
 
@@ -268,22 +279,28 @@ lovelycarve-cli -C "<case-dir>" stat "/nas/@<returned-node-id>"
 lovelycarve-cli -C "<case-dir>" tz /nas
 lovelycarve-cli -C "<case-dir>" --tz Asia/Shanghai stat /nas/part:0/home/alice/report.txt
 lovelycarve-cli -C "<case-dir>" tz set Asia/Shanghai /nas
+lovelycarve-cli -C "<case-dir>" --tz UTC ls /nas/part:0/home/alice --all --jq '.items[] | select(.timestamps.modified >= "2024-06-01") | {path, modified: .timestamps.modified}'
 ```
+
+Compare times as text only when they share one offset, as `--tz UTC` gives in the last line: local offsets change with daylight saving, and unconverted local times carry none.
 
 ## Content search
 
 - `grep <pattern> [address]` searches file contents: one file, a directory subtree, a volume, an evidence item, or every evidence item when the address is omitted. It needs a case and readable source evidence; the hits are saved in the case.
 - Matching is case-sensitive and includes deleted files unless `-i` or `--no-deleted` is given; `-E` makes the pattern a regular expression; `--encoding UTF-8,GBK` limits the encodings, which are otherwise all supported ones.
-- The result lists `items` (each with `path`, `offset`, `context`, `searchId`), `total`, `truncated` and `summary`. `--limit` (default 1000) caps the hits returned now; read the rest with `search hits <searchId> --offset <n> --limit <n>`. `summary.readErrors` or `summary.truncated` make the result incomplete (exit 2): paging saved hits does not repair unreadable files.
+- The result lists `items` (each with `path`, `offset`, `context`, `searchId`), `total`, `truncated`, `summary` and `searches` (each with its `searchId` and `matchedFileCount`). `--limit` (default 1000) caps the hits returned now; read the rest with `search hits <searchId> --offset <n> --limit <n>`. `summary.readErrors` or `summary.truncated` make the result incomplete (exit 2): paging saved hits does not repair unreadable files.
 - `search ls` lists saved searches; `search export <id> -o <new.csv>` writes the hits as CSV; `search rm <id> -y` deletes one.
 - `--distinct file` keeps one hit per file. To keep one hit per identical file, run `search hash <id>` first: it computes the MD5 of the hit files that have none (unallocated space and partition gaps excluded), reuses the MD5 the file list already holds and saves the new ones there too; then `search hits <id> --distinct md5` groups by it. Files that could not be read, or read zero-filled bad sectors, get no MD5 and stay one group each; `failed` or `readFaults` make the result incomplete (exit 2).
 
 ```text
-lovelycarve-cli -C "<case-dir>" grep password /nas/part:0 -i --limit 50
+lovelycarve-cli -C "<case-dir>" grep password /nas/part:0 -i --jq '{total, truncated, summary, searches: [.searches[] | {searchId, matchedFileCount}]}'
+lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --distinct file --jq '{total, nextOffset}, (.items[] | {path, offset, context})'
 lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --offset 50 --limit 50
 lovelycarve-cli -C "<case-dir>" search hash "<returned-search-id>"
 lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --distinct md5
 ```
+
+The `grep` line keeps only the counts and the search ID (`matchedFileCount` is the number of files with hits); the hits stay saved in the case, and the next line reads one per file.
 
 ## RAID, LVM and assembled volumes
 
@@ -321,38 +338,23 @@ Use the system volume first and add data disks only when the system volume needs
 - Binary journals, compressed logs and kernel images need parsers. `text` finding no string does not establish absence, a compression type or a lack of support. Do not decode megabytes of binary data to answer an installed-version question.
 
 ```text
-lovelycarve-cli -C "<case-dir>" text /nas/part:0/var/lib/dpkg/status --max-bytes 1048576
-lovelycarve-cli -C "<case-dir>" --json=name,path,kind,size ls /nas/part:0/boot --limit 50
-lovelycarve-cli -C "<case-dir>" --json=name,path,kind ls /nas/part:0/lib/modules --limit 50
+lovelycarve-cli -C "<case-dir>" grep -E "Package: (pve-manager|proxmox-ve|proxmox-kernel-|pve-kernel-)" /nas/part:0/var/lib/dpkg/status --jq '{total, truncated, summary, offsets: [.items[].offset]}'
+lovelycarve-cli -C "<case-dir>" ls /nas/part:0/boot --jq '{nextCursor, kernels: [.items[] | select(.name | startswith("vmlinuz-")) | {path, size}]}'
+lovelycarve-cli -C "<case-dir>" ls /nas/part:0/lib/modules --jq '{nextCursor, releases: [.items[] | select(.kind == "dir") | .name]}'
 ```
 
-Parse dpkg records by blank-line stanzas, not a fixed number of lines after `Package`: `Version` can come later and a record can cross text pages. In PowerShell, with `$cli`, `$case` and `$status` set:
+Read dpkg records as blank-line stanzas, not a fixed number of lines after `Package`: `Version` can come later. The status file runs to megabytes, so do not page through all of it: each `grep` hit's `offset` is where a stanza starts, and decoding from there up to the first blank line gives that record. In PowerShell, with `$cli`, `$case` and `$status` set:
 
 ```powershell
-$chunks = [System.Collections.Generic.List[string]]::new()
-$offset = 0
-while ($true) {
-    $raw = & $cli -C $case --json text $status --max-bytes 1048576 --offset $offset
-    $code = $LASTEXITCODE
-    if ($code -ne 0) { throw "dpkg read failed or incomplete (exit $code); inspect stderr" }
-    $page = $raw | ConvertFrom-Json
-    if ($page.hadErrors) { throw 'dpkg text decoding has errors; inspect the encoding' }
-    $chunks.Add($page.text)
-    if ($null -eq $page.nextOffset) { break }
-    if ($page.nextOffset -le $offset) { throw 'Text offset did not advance' }
-    $offset = $page.nextOffset
-}
-foreach ($stanza in [regex]::Split(($chunks -join '').Replace("`r`n", "`n"), "`n`n+")) {
-    $fields = @{}
-    foreach ($line in ($stanza -split "`n")) {
-        if ($line -match '^([A-Za-z0-9-]+):[ \t]*(.*)$') { $fields[$matches[1]] = $matches[2] }
-    }
-    if ($fields.Status -eq 'install ok installed' -and
-        $fields.Package -match '^(pve-manager|proxmox-ve|(?:proxmox|pve)-kernel-.+)$') {
-        [pscustomobject]@{ Package = $fields.Package; Version = $fields.Version; Status = $fields.Status }
-    }
+$offsets = & $cli -C $case grep -E 'Package: (pve-manager|proxmox-ve|proxmox-kernel-|pve-kernel-)' $status --jq 'if .truncated then error("more hits than --limit") else .items[].offset end'
+if ($LASTEXITCODE -ne 0) { throw "dpkg search failed or incomplete (exit $LASTEXITCODE); inspect stderr" }
+foreach ($offset in $offsets) {
+    & $cli -C $case text $status --offset $offset --max-bytes 65536 --jq 'if .hadErrors then error("dpkg text decoding has errors") else .text | split("\n\n")[0] | split("\n") | map(select(test("^(Package|Status|Version): "))) | join("; ") end'
+    if ($LASTEXITCODE -ne 0) { throw "dpkg read failed (exit $LASTEXITCODE); inspect stderr" }
 }
 ```
+
+Each output line is one stanza, such as `Package: pve-manager; Status: install ok installed; Version: <version>`. Keep the stanzas whose status is `install ok installed`; a name that only begins like a wanted one (`pve-manager-…`) is another package.
 
 Report the installed PVE version, the installed kernel release and a confirmed running kernel as separate facts; package, module and boot artifacts from one installation are not independent observations. When earlier verified evidence answers a follow-up, cite it and read only what is missing.
 
@@ -434,14 +436,16 @@ Check completion and coverage before exporting. For deleted file system records,
 - Results live in the case and are read without the case backend, the evidence or the case lock, also while the desktop app has the case open. `results ls` lists one row per target and record type (`recordType`, `count`, `deleted`, `runId`, `warningCount`, `stale`). `results rows <type>` reads every published run of that type on the evidence as one table (`--target`, `--analyzer` or `--run` narrow it; `--keyword`, `--filter`, `--sort`, `--desc`), follow `nextCursor` with `--cursor` or read it all with `--all`; `results export <type> -o <new-file> [--format csv]` streams it into a new file. A run replaced while paging fails with `sourceChanged`: start again without the cursor. A type no published run produced fails with `notFound`, naming the analyzers that emit it and their latest tasks. Pages over runs with warnings or zero-filled source bytes exit with status 2. `results show <record>` shows one record, `results run <run>` the run's inputs (the files it opened), options, warnings and zero-filled source bytes, `results schema <type>` the fields. Results of older plugin versions are marked `legacy: true` and read with `--legacy --run <run>`.
 
 ```text
-lovelycarve-cli -C "<case-dir>" analyze status --evidence nas
-lovelycarve-cli -C "<case-dir>" analyze ls --evidence nas
-lovelycarve-cli -C "<case-dir>" analyze run "<returned-plugin>" --target "<returned-target-id>" --evidence nas --missing --wait
-lovelycarve-cli -C "<case-dir>" analyze status --evidence nas --state failed,notRun
-lovelycarve-cli -C "<case-dir>" results ls --evidence nas
-lovelycarve-cli -C "<case-dir>" results rows "<returned-record-type>" --evidence nas --limit 50
+lovelycarve-cli -C "<case-dir>" analyze status --evidence nas --jq '.summary, (.items[] | select(.state == "published") | {analyzer, target: .target.id, runId, recordTypes})'
+lovelycarve-cli -C "<case-dir>" analyze ls --evidence nas --jq '.targets[] | {kind, id, label, parent}'
+lovelycarve-cli -C "<case-dir>" analyze run "<returned-plugin>" --target "<returned-target-id>" --evidence nas --missing --wait --jq '{skipped: [.skipped[] | {analyzer, reason}]}, (.tasks[] | {analyzer, status, runId, recordCount, warningCount, error})'
+lovelycarve-cli -C "<case-dir>" analyze status --evidence nas --state failed,notRun --jq '.items[] | {analyzer, target: .target.id, state, error: .task.error}'
+lovelycarve-cli -C "<case-dir>" results ls --evidence nas --jq '.items[] | {recordType, label, count, runId, warningCount}'
+lovelycarve-cli -C "<case-dir>" results rows "<returned-record-type>" --evidence nas --limit 50 --jq '{total, nextCursor}, (.items[] | {values, sources: [.sources[].address]})'
 lovelycarve-cli -C "<case-dir>" results rows "<returned-record-type>" --evidence nas --limit 50 --cursor "<returned-next-cursor>"
 ```
+
+A record keeps its fields in `values`, named by the page's `columns[].id` (`results schema <type>` describes them), and the files it came from in `sources`. `recordTypes` in `analyze status` is a list of `{recordType, label, count}`; the tasks `analyze run --wait` returns map each record type to its count.
 
 Read a run's warnings before treating an empty page as a finding: a type its analyzer declared but found nothing for reads as `total: 0` with the run in `runs`.
 
@@ -454,9 +458,11 @@ Read a run's warnings before treating an empty page as a finding: a type its ana
 ```text
 lovelycarve-cli -C "<case-dir>" timeline build --evidence nas
 lovelycarve-cli -C "<case-dir>" timeline status --evidence nas
-lovelycarve-cli -C "<case-dir>" timeline ls --evidence nas --from 2024-06-01 --to 2024-06-30 --limit 50
+lovelycarve-cli -C "<case-dir>" timeline ls --evidence nas --from 2024-06-01 --to 2024-06-30 --limit 50 --jq '{total}, (.items[] | {time: (.tlTime | todate), tlFlag, content, deleted})'
 lovelycarve-cli -C "<case-dir>" timeline stats --evidence nas --by day --utc-offset 8
 ```
+
+An event's `tlTime` is in Unix seconds, and `todate` writes it in UTC; `tlFlag` names which time it is (such as `修改`) and `content` what it belongs to.
 
 ## Hashes, exports and read faults
 
@@ -466,7 +472,7 @@ lovelycarve-cli -C "<case-dir>" timeline stats --evidence nas --by day --utc-off
 - Exports never overwrite: an existing destination fails with `alreadyExists` before anything is written, which is not a failed read of the evidence. Rerun into new paths.
 
 ```text
-lovelycarve-cli -C "<case-dir>" hash /nas/part:0/Users/alice/report.docx --algo sha256
+lovelycarve-cli -C "<case-dir>" hash /nas/part:0/Users/alice/report.docx --algo sha256 --jq '.items[] | {path, sha256, readFaultsDetected, syntheticBytes}'
 lovelycarve-cli -C "<case-dir>" export /nas/part:0/Users/alice/report.docx -o "<new-host-path>"
 lovelycarve-cli -C "<case-dir>" export /nas/part:0/Users/alice --zip -o "<new-host-path>.zip"
 lovelycarve-cli -C "<case-dir>" evidence hash nas --algo sha256
@@ -476,7 +482,7 @@ lovelycarve-cli -C "<case-dir>" evidence bad-regions nas
 ## Background tasks
 
 - Background tasks keep running after their command returns (`carve start`, `index build`, plugin tasks), and adding evidence to a case starts some (volume indexes, platform detection, analyzers). A one-shot command waits for its process's tasks before exiting and fails after its output if one failed; in the backend they keep running.
-- `tasks ls` lists built-in and plugin tasks (`plugin:<n>`), `tasks show <id>` one, `tasks cancel <id>` cancels a running one at its next checkpoint. An unknown ID fails with `notFound`; cancelling an ended task fails too. Without a backend a process sees only its own tasks.
+- `tasks ls` lists built-in and plugin tasks (`plugin:<n>`), `tasks show <id>` one, `tasks cancel <id>` cancels a running one at its next checkpoint. `tasks ls --jq '.items[] | select(.status != "success") | {id, kind, status, error}'` leaves out the tasks that succeeded. An unknown ID fails with `notFound`; cancelling an ended task fails too. Without a backend a process sees only its own tasks.
 - `tasks wait` returns when no task is active, with the tasks that ended since the last report and their `status`. It fails with `tasksFailed` when one failed; cancelled tasks are listed but do not fail it. Read scan status, search hits and results with their own commands.
 
 ## Special evidence and mounts
@@ -503,10 +509,10 @@ NILFS2 reads its latest committed tree with the ordinary file commands. Reads an
 
 ## Backend commands without their own command
 
-`rpc <operation> --body <json>` calls any backend operation by its IPC name with the desktop's parameters, and `rpc --list` lists them. `imageId` may be an evidence alias. Use it only where no command covers the task, such as a size tree, the iOS backup audit or locating a plugin-relative path:
+`rpc <operation> --body <json>` calls any backend operation by its IPC name with the desktop's parameters, and `rpc --list` lists them with their documentation and parameters; filter the list rather than reading all of it. `imageId` may be an evidence alias. Use it only where no command covers the task, such as a size tree, the iOS backup audit or locating a plugin-relative path:
 
 ```text
-lovelycarve-cli -C "<case-dir>" rpc --list
+lovelycarve-cli -C "<case-dir>" rpc --list --jq '.items[] | select(.name | startswith("fs_registry")) | {name, params: [.params[] | {name, required}]}'
 lovelycarve-cli -C "<case-dir>" rpc ios_backup_audit --body '{"imageId":"phone"}'
 lovelycarve-cli -C "<case-dir>" rpc fs_source_locate --body '{"imageId":"nas","rootId":"root","path":"data/system/packages.xml"}'
 ```

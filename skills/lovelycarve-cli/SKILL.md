@@ -5,11 +5,11 @@ description: Use lovelycarve-cli for forensic analysis of disk images, folders, 
 
 # lovelycarve-cli
 
-Analyze evidence read-only. Reading inside evidence uses the verbs people know — `ls`, `tree`, `stat`, `cat`, `text`, `strings`, `hash`, `find`, `grep`, `export` — and everything else is `<noun> <verb>`: `case new`, `evidence add`, `unlock`, `carve start`, `results rows`. Results are text for people. Add `--json` for one JSON document on stdout (raw content becomes `{"encoding":"hex","data":…}`, at most 16 MiB); then progress stays off and a failure is one JSON line on stderr.
+Analyze evidence read-only. Reading inside evidence uses the verbs people know — `ls`, `tree`, `stat`, `cat`, `text`, `strings`, `hash`, `find`, `grep`, `export` — and everything else is `<noun> <verb>`: `case new`, `evidence add`, `unlock`, `carve start`, `results rows`. Results are text for people. Add `--json` for one JSON document on stdout (raw content becomes `{"encoding":"hex","data":…}`, at most 16 MiB); then progress stays off and a failure is one JSON line on stderr. `--jq <expression>` filters that document inside the CLI: read results through it whenever a step needs only part of one ([below](#read-only-what-the-step-needs)).
 
 Resolve the skill root from this `SKILL.md`'s absolute location. Prefer its `bin/lovelycarve-cli.exe` on Windows (`bin/lovelycarve-cli` on Unix, when supplied); every bare `lovelycarve-cli` example means that resolved executable, not a requirement to add it to `PATH`. Keep the adjacent DLLs, `lc-plugin-host`, `plugins/` and any `resources/` together; do not change the working directory to `bin`. Without a bundled executable use the CLI package root or `PATH`; in a source checkout, `just stage-cli-skill` stages an existing release and `just run-cli` runs a development build. `system` reports the version, optional features (QR, OCR) and the inference component.
 
-Quote executable paths; PowerShell needs the call operator `&`. See [shells and quoting](references/workflows.md#shells-quoting-and-git-bash) for Git Bash, which rewrites arguments that start with `/`.
+Quote executable paths; PowerShell needs the call operator `&`. Single-quote a `--jq` expression and write its strings in double quotes; Windows PowerShell 5.1 strips those inner quotes, so write them as `\"` there. See [shells and quoting](references/workflows.md#shells-quoting-and-git-bash) for Git Bash, which rewrites arguments that start with `/`.
 
 ## Addresses
 
@@ -37,11 +37,22 @@ lovelycarve-cli -C "<case-dir>" case close
 
 Before running analyzers in a case, check what already ran: `analyze status` lists every analyzer on every target with its `state` and, when `published`, the `runId` and the record counts by type (`recordTypes`) to read with `results rows`. Read existing results instead of running analyzers again, and run only what is missing with `analyze run <plugin> --target <target-id> --missing`. See [plugin analysis](references/workflows.md#plugin-analysis).
 
-## Keep output small without losing evidence
+## Read only what the step needs
 
-- `--json=name,path,size` keeps only those fields of each list entry; paging and time zone fields stay.
-- `--jq <expression>` enables JSON mode and filters or reshapes the returned result after optional field selection. When paging, keep `nextCursor` in the filtered output. Read stderr and the exit code even when the filter yields no values.
-- Directory pages and `results rows` hold `--limit` entries: follow `nextCursor` with `--cursor` until it is null, or use `--all`. Text follows `nextOffset` with `--offset`; `find` and `search hits` page with `--offset` / `--limit`.
+Most results hold far more than one step needs: a directory page has up to 200 entries, `analyze status` a row per analyzer and target, `grep` up to 1000 hits with context. When the step needs only some entries, a few fields, a count, a state, or an ID, path or cursor for the next command, add `--jq '<expression>'` to the command and read what it prints. The jq interpreter (jaq) is built into the CLI — nothing to install, the same in every shell — and works on every one-shot command, including those a case backend serves; it implies `--json`. Each value prints on its own line, strings without quotes, so a path or ID can go straight into the next command:
+
+```text
+lovelycarve-cli -C "<case-dir>" find "*" --under /nas/part:0/Users --type file --min-size 100M --jq '{truncated, items: [.items[] | {path, id, size}]}'
+lovelycarve-cli -C "<case-dir>" grep password /nas/part:0 -i --jq '{total, truncated, summary, files: ([.items[].path] | unique)}'
+lovelycarve-cli -C "<case-dir>" analyze status --evidence nas --jq '.summary, (.items[] | select(.state == "published") | {analyzer, target: .target.id, runId, recordTypes})'
+lovelycarve-cli -C "<case-dir>" results rows linux.user --evidence nas --all --jq '.items[] | {user: .title, uid: .values.uid, sources: [.sources[].address]}'
+```
+
+- Filter with `--jq` instead of piping output into `jq`, `ConvertFrom-Json`, Python, `Select-String` or `head`: text output is laid out for people, and a pipe can hide the CLI's exit status. Parse in a script only when a loop carries values from one call to the next.
+- See a shape with `--jq 'keys'` or `--jq '.items[0]'` rather than printing the whole result. Lists keep entries in `items` beside `total`, `nextCursor` and `truncated`; plugin records keep their fields in `values` and their provenance in `sources`.
+- A filter that prints nothing is not an absence. Exit 2 and the stderr warning still report an incomplete result (unread sources, missing indexes, zero-filled bytes) whatever the filter printed, but not results beyond the page or `--limit`: keep `nextCursor`, `truncated` or `total` in the output, or add `--all`. Print `path` or `id` with each finding so it can be cited and linked.
+- `--json=name,path,size` keeps only those fields of each list entry, with the paging and time zone fields; `--jq` sees the result after it. `batch` and `shell` take `--json=<fields>` but refuse `--jq`. jaq has no `@csv` / `@tsv`; build a line with `join("\t")`.
+- Directory pages and `results rows` hold `--limit` entries: follow `nextCursor` with `--cursor` until it is null, or use `--all`. Text follows `nextOffset` with `--offset`: text output names it on stderr, and `--jq '.text, {encoding, hadErrors, nextOffset}'` prints it with the encoding after the text. `find` and `search hits` page with `--offset` / `--limit`.
 - A page, a bounded `tree` walk or a capped `grep` cannot show that nothing else matches. Prefer `find` (indexed names), `grep` (contents), `text` (decoded text) or a format parser (`sqlite`, `inspect`) over dumping bytes.
 
 ## Check the outcome
@@ -67,6 +78,7 @@ Read only the sections of [workflows.md](references/workflows.md) the task needs
 | Task | Start here |
 | --- | --- |
 | Cases, evidence, the backend, scripts | [Cases and the backend](references/workflows.md#cases-evidence-and-the-backend), [batch](references/workflows.md#batch-requests), [shell](references/workflows.md#the-shell) |
+| Page, filter, count or reshape a result | [Pages, projection and jq](references/workflows.md#pages-projection-and-jq) |
 | Find a file, read text, parse a database | [Find and read files](references/workflows.md#find-and-read-files), [filename globs](references/workflows.md#filename-globs) |
 | Search file contents | [Content search](references/workflows.md#content-search) |
 | Linux or PVE software and kernel versions | [Linux and PVE versions](references/workflows.md#linux-and-pve-versions) |
