@@ -1,12 +1,16 @@
 //! Large reads must agree with the cached serial path, including unaligned
-//! ranges, segment boundaries, final chunks and EWF2 compression.
+//! ranges, segment boundaries, final chunks and EWF2 compression, and a
+//! sequential scan must decode each large chunk once.
+use std::io::Write;
+use std::ops::Range;
 use std::path::Path;
 
 use ewf::EwfReader;
+use flate2::{write::ZlibEncoder, Compression};
 use md5::{Digest, Md5};
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
-    Arc,
+    Arc, Mutex, PoisonError,
 };
 
 struct TracedSource {
@@ -143,5 +147,326 @@ fn bulk_reads_match_serial_bytes() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(digest.finalize()[..], Md5::digest(&expected)[..]);
         }
     }
+    Ok(())
+}
+
+const MIB: usize = 1024 * 1024;
+
+/// 2 MiB chunks: EnCase's "4096 sectors per chunk".
+const LARGE_CHUNK_SECTORS: u32 = 4096;
+const LARGE_CHUNK: usize = LARGE_CHUNK_SECTORS as usize * 512;
+
+/// A segment in memory that logs every positioned read and fails the reads
+/// that cover `fail_offset`.
+struct LoggedSource {
+    bytes: Vec<u8>,
+    reads: Mutex<Vec<Range<u64>>>,
+    fail_offset: AtomicU64,
+}
+
+impl LoggedSource {
+    fn new(bytes: Vec<u8>) -> Arc<Self> {
+        Arc::new(Self {
+            bytes,
+            reads: Mutex::new(Vec::new()),
+            fail_offset: AtomicU64::new(u64::MAX),
+        })
+    }
+
+    /// For each of `offsets`, how many reads since the last call covered it.
+    fn take_reads_of(&self, offsets: &[u64]) -> Vec<usize> {
+        let reads = std::mem::take(&mut *self.reads.lock().unwrap_or_else(PoisonError::into_inner));
+        offsets
+            .iter()
+            .map(|offset| reads.iter().filter(|read| read.contains(offset)).count())
+            .collect()
+    }
+}
+
+impl ewf::SegmentBacking for LoggedSource {
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> std::io::Result<usize> {
+        let range = offset..offset.saturating_add(buffer.len() as u64);
+        let fail = range.contains(&self.fail_offset.load(Ordering::Relaxed));
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(range);
+        if fail {
+            return Err(std::io::Error::other("injected source failure"));
+        }
+        let start = offset.min(self.bytes.len() as u64) as usize;
+        let count = buffer.len().min(self.bytes.len() - start);
+        buffer[..count].copy_from_slice(&self.bytes[start..start + count]);
+        Ok(count)
+    }
+
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+}
+
+/// Media bytes that compress, but not to nothing: pseudo-random bytes in
+/// every other 4 KiB block.
+fn media(len: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut bytes = vec![0u8; len];
+    for block in bytes.chunks_mut(8192) {
+        let random = block.len().min(4096);
+        for byte in &mut block[..random] {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = state as u8;
+        }
+    }
+    bytes
+}
+
+/// A one-segment EnCase 6 image and where it stores its chunks.
+struct Synthetic {
+    bytes: Vec<u8>,
+    /// File offset of every chunk's stored bytes.
+    chunk_offsets: Vec<u64>,
+}
+
+/// Serialize `media` (whole sectors) as an EnCase 6 image with the sections
+/// volume, sectors, table, table2 and done, in chunks of `sectors_per_chunk`
+/// sectors; the last chunk is partial when `media` ends inside it. Chunks are
+/// zlib streams, except the `raw` ones, stored with their Adler-32 trailer,
+/// which is wrong for `corrupt`.
+fn encase_image(
+    media: &[u8],
+    sectors_per_chunk: u32,
+    raw: &[usize],
+    corrupt: Option<usize>,
+) -> Result<Synthetic, Box<dyn std::error::Error>> {
+    let mut stored = Vec::new();
+    for (index, data) in media.chunks(sectors_per_chunk as usize * 512).enumerate() {
+        if raw.contains(&index) {
+            let checksum = adler2::adler32_slice(data) ^ u32::from(corrupt == Some(index));
+            let mut bytes = data.to_vec();
+            bytes.extend_from_slice(&checksum.to_le_bytes());
+            stored.push((false, bytes));
+        } else {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(data)?;
+            stored.push((true, encoder.finish()?));
+        }
+    }
+    let chunk_count = u32::try_from(stored.len())?;
+    let mut volume = [0u8; 1052];
+    volume[0] = 1;
+    volume[4..8].copy_from_slice(&chunk_count.to_le_bytes());
+    volume[8..12].copy_from_slice(&sectors_per_chunk.to_le_bytes());
+    volume[12..16].copy_from_slice(&512u32.to_le_bytes());
+    volume[16..24].copy_from_slice(&(media.len() as u64 / 512).to_le_bytes());
+    volume[52] = 1;
+    let checksum = adler2::adler32_slice(&volume[..1048]);
+    volume[1048..1052].copy_from_slice(&checksum.to_le_bytes());
+    // The sectors data follows the file header, the volume section and the
+    // sectors descriptor.
+    let data_offset =
+        (ewf::FILE_HEADER_SIZE + 2 * ewf::SECTION_DESCRIPTOR_SIZE + volume.len()) as u64;
+    let mut table = vec![0u8; 24];
+    table[..4].copy_from_slice(&chunk_count.to_le_bytes());
+    table[8..16].copy_from_slice(&data_offset.to_le_bytes());
+    let checksum = adler2::adler32_slice(&table[..20]);
+    table[20..24].copy_from_slice(&checksum.to_le_bytes());
+    let mut sectors = Vec::new();
+    let mut chunk_offsets = Vec::new();
+    for (compressed, chunk) in &stored {
+        let relative = u32::try_from(sectors.len())?;
+        let flag = if *compressed { 0x8000_0000 } else { 0 };
+        table.extend_from_slice(&(relative | flag).to_le_bytes());
+        chunk_offsets.push(data_offset + u64::from(relative));
+        sectors.extend_from_slice(chunk);
+    }
+    let checksum = adler2::adler32_slice(&table[24..]);
+    table.extend_from_slice(&checksum.to_le_bytes());
+
+    // File header: signature, fields start, segment number 1, fields end.
+    let mut bytes = ewf::EVF_SIGNATURE.to_vec();
+    bytes.extend_from_slice(&[1, 1, 0, 0, 0]);
+    for (kind, body) in [
+        ("volume", &volume[..]),
+        ("sectors", &sectors[..]),
+        ("table", &table[..]),
+        ("table2", &table[..]),
+        ("done", &[][..]),
+    ] {
+        let start = bytes.len() as u64;
+        let size = (ewf::SECTION_DESCRIPTOR_SIZE + body.len()) as u64;
+        let next = if kind == "done" { start } else { start + size };
+        let mut descriptor = [0u8; ewf::SECTION_DESCRIPTOR_SIZE];
+        descriptor[..kind.len()].copy_from_slice(kind.as_bytes());
+        descriptor[16..24].copy_from_slice(&next.to_le_bytes());
+        descriptor[24..32].copy_from_slice(&size.to_le_bytes());
+        let checksum = adler2::adler32_slice(&descriptor[..72]);
+        descriptor[72..76].copy_from_slice(&checksum.to_le_bytes());
+        bytes.extend_from_slice(&descriptor);
+        bytes.extend_from_slice(body);
+    }
+    Ok(Synthetic {
+        bytes,
+        chunk_offsets,
+    })
+}
+
+/// Open `image` from memory and clear the reads opening it made.
+fn open_logged(
+    image: &Synthetic,
+) -> Result<(Arc<LoggedSource>, EwfReader), Box<dyn std::error::Error>> {
+    let source = LoggedSource::new(image.bytes.clone());
+    let reader =
+        EwfReader::open_from_sources(vec![ewf::SegmentSource::from_backing(source.clone())])?;
+    source.take_reads_of(&[]);
+    Ok((source, reader))
+}
+
+/// Four whole 2 MiB chunks and a partial fifth one; chunk 2 is stored raw.
+fn large_chunk_media() -> Vec<u8> {
+    media(4 * LARGE_CHUNK + MIB + 3 * 512)
+}
+
+#[test]
+fn sequential_bulk_reads_decode_each_large_chunk_once() -> Result<(), Box<dyn std::error::Error>> {
+    let media = large_chunk_media();
+    let image = encase_image(&media, LARGE_CHUNK_SECTORS, &[2], None)?;
+    assert_eq!(image.chunk_offsets.len(), 5);
+    // Reads within a chunk, reads that drift across chunk boundaries, and
+    // reads longer than a chunk that start and end inside one.
+    for (start, read_len) in [
+        (0, MIB),
+        (4097, MIB + 17),
+        (LARGE_CHUNK - 512, 3 * MIB + 71),
+    ] {
+        let (source, reader) = open_logged(&image)?;
+        assert_eq!(reader.chunk_size(), LARGE_CHUNK as u64);
+        let mut buffer = vec![0; read_len];
+        let mut offset = start;
+        while offset < media.len() {
+            let count = reader.read_at(&mut buffer, offset as u64)?;
+            assert_eq!(count, read_len.min(media.len() - offset));
+            assert!(
+                buffer[..count] == media[offset..offset + count],
+                "start={start} read_len={read_len} offset={offset}"
+            );
+            offset += count;
+        }
+        let expected: Vec<usize> = (1..=image.chunk_offsets.len())
+            .map(|end| usize::from(end * LARGE_CHUNK > start))
+            .collect();
+        assert_eq!(
+            source.take_reads_of(&image.chunk_offsets),
+            expected,
+            "start={start} read_len={read_len}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn kept_large_chunks_never_hide_a_failing_chunk() -> Result<(), Box<dyn std::error::Error>> {
+    let media = large_chunk_media();
+    let covers = |offset: usize, length: usize, chunk: usize| {
+        offset < (chunk + 1) * LARGE_CHUNK && offset + length > chunk * LARGE_CHUNK
+    };
+
+    // A raw chunk with a wrong Adler-32 trailer fails every read that covers
+    // it, in part or whole, with the error a small read of it reports.
+    let image = encase_image(&media, LARGE_CHUNK_SECTORS, &[2], Some(2))?;
+    let (_, reader) = open_logged(&image)?;
+    let small = reader
+        .read_at(&mut [0; 4096], 2 * LARGE_CHUNK as u64 + 512)
+        .map_err(|error| error.to_string());
+    assert!(
+        small
+            .as_ref()
+            .is_err_and(|error| error.contains("checksum")),
+        "{small:?}"
+    );
+    for read_len in [MIB, 3 * MIB] {
+        let mut buffer = vec![0; read_len];
+        for offset in (0..media.len()).step_by(MIB / 2) {
+            let result = reader.read_at(&mut buffer, offset as u64);
+            if covers(offset, read_len, 2) {
+                let error = result.map_err(|error| error.to_string());
+                assert_eq!(
+                    error.as_ref().err(),
+                    small.as_ref().err(),
+                    "offset={offset}"
+                );
+            } else {
+                let count = result?;
+                assert!(buffer[..count] == media[offset..offset + count]);
+            }
+        }
+    }
+
+    // An I/O failure in a chunk's stored bytes fails every read that covers
+    // the chunk, the second time round too: a failed chunk is never kept.
+    let image = encase_image(&media, LARGE_CHUNK_SECTORS, &[2], None)?;
+    let (source, reader) = open_logged(&image)?;
+    source
+        .fail_offset
+        .store(image.chunk_offsets[3], Ordering::Relaxed);
+    let mut buffer = vec![0; MIB];
+    for _ in 0..2 {
+        for offset in (0..media.len()).step_by(MIB / 2) {
+            let result = reader.read_at(&mut buffer, offset as u64);
+            if covers(offset, MIB, 3) {
+                assert!(result.is_err(), "offset={offset}");
+            } else {
+                let count = result?;
+                assert!(buffer[..count] == media[offset..offset + count]);
+            }
+        }
+    }
+    source.fail_offset.store(u64::MAX, Ordering::Relaxed);
+    let offset = 3 * LARGE_CHUNK + MIB / 2;
+    assert_eq!(reader.read_at(&mut buffer, offset as u64)?, MIB);
+    assert!(buffer[..] == media[offset..offset + MIB]);
+    Ok(())
+}
+
+#[test]
+fn bulk_reads_of_large_chunks_leave_the_chunk_lru_alone() -> Result<(), Box<dyn std::error::Error>>
+{
+    let media = large_chunk_media();
+    let image = encase_image(&media, LARGE_CHUNK_SECTORS, &[2], None)?;
+    let (source, reader) = open_logged(&image)?;
+    let mut hot = [0; 4096];
+    reader.read_at(&mut hot, 512)?;
+    source.take_reads_of(&[]);
+    let mut buffer = vec![0; MIB];
+    let mut offset = 0;
+    while offset < media.len() {
+        offset += reader.read_at(&mut buffer, offset as u64)?;
+    }
+    // Chunk 0 is in the LRU, and the scan still reads it from the source.
+    let chunks = image.chunk_offsets.len();
+    assert_eq!(source.take_reads_of(&image.chunk_offsets), vec![1; chunks]);
+    assert_eq!(reader.read_at(&mut hot, 512)?, hot.len());
+    assert!(hot[..] == media[512..512 + hot.len()]);
+    assert_eq!(source.take_reads_of(&image.chunk_offsets), vec![0; chunks]);
+    Ok(())
+}
+
+#[test]
+fn small_chunks_are_decoded_again_by_the_next_bulk_read() -> Result<(), Box<dyn std::error::Error>>
+{
+    // A 32 KiB chunk two 1 MiB reads share is not kept: decoding it again
+    // costs a thirty-second of the read.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ntfs_sample.E01");
+    let source = LoggedSource::new(std::fs::read(path)?);
+    let reader =
+        EwfReader::open_from_sources(vec![ewf::SegmentSource::from_backing(source.clone())])?;
+    assert_eq!(reader.chunk_size(), 32768);
+    let (shared, ..) = reader.debug_chunk(MIB / 32768)?;
+    source.take_reads_of(&[]);
+    let mut buffer = vec![0; MIB + 17];
+    reader.read_at(&mut buffer, 0)?;
+    reader.read_at(&mut buffer, (MIB + 17) as u64)?;
+    assert_eq!(source.take_reads_of(&[shared]), vec![2]);
     Ok(())
 }

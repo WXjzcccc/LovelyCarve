@@ -316,6 +316,10 @@ pub struct EwfReader {
     /// threads — the cache is the only interior mutation on the read path.
     /// Pages are shared, so a hit copies only the requested bytes.
     cache: Mutex<LruCache<usize, Arc<Vec<u8>>>>,
+    /// Large chunks that bulk reads covered only in part, decoded whole and
+    /// kept for the next bulk read. Separate from `cache`, which bulk reads
+    /// never touch.
+    kept_pages: bulk::KeptPages,
     /// MD5 from hash/digest section (16 bytes), if present.
     stored_md5: Option<[u8; 16]>,
     /// SHA-1 from digest section (20 bytes), if present.
@@ -701,6 +705,7 @@ impl EwfReader {
             total_size,
             position: 0,
             cache,
+            kept_pages: bulk::KeptPages::default(),
             stored_md5,
             stored_sha1,
             metadata,
@@ -999,6 +1004,7 @@ impl EwfReader {
             total_size,
             position: 0,
             cache,
+            kept_pages: bulk::KeptPages::default(),
             stored_md5,
             stored_sha1,
             metadata,
@@ -1204,19 +1210,8 @@ impl EwfReader {
             }
         }
 
-        let chunk = self.chunks.get(chunk_id, &self.segments)?;
-        let source = self.segment_of(&chunk, chunk_id)?;
         let mut page = chunk_decode::take_page(self.page_len()?);
-        chunk_decode::with_stored(|stored| {
-            chunk_decode::decode_into(
-                source,
-                &chunk,
-                self.compression_method,
-                self.required_len(chunk_id),
-                &mut page,
-                stored,
-            )
-        })?;
+        self.decode_chunk_into(chunk_id, &mut page)?;
         let page = Arc::new(page);
 
         let evicted = self
@@ -1240,20 +1235,26 @@ impl EwfReader {
     /// must neither pollute the LRU nor serialize on its lock. Positioned read
     /// + decompress, all through `&self`.
     fn decompress_chunk(&self, chunk_id: usize) -> Result<Vec<u8>> {
+        let mut page = vec![0; self.page_len()?];
+        self.decode_chunk_into(chunk_id, &mut page)?;
+        Ok(page)
+    }
+
+    /// Read chunk `chunk_id` with a positioned read and decode it into `page`,
+    /// which is exactly one chunk long.
+    fn decode_chunk_into(&self, chunk_id: usize, page: &mut [u8]) -> Result<()> {
         let chunk = self.chunks.get(chunk_id, &self.segments)?;
         let source = self.segment_of(&chunk, chunk_id)?;
-        let mut page = vec![0; self.page_len()?];
         chunk_decode::with_stored(|stored| {
             chunk_decode::decode_into(
                 source,
                 &chunk,
                 self.compression_method,
                 self.required_len(chunk_id),
-                &mut page,
+                page,
                 stored,
             )
-        })?;
-        Ok(page)
+        })
     }
 
     /// The chunk size as an in-memory page length. Open already bounds it; the
@@ -1292,6 +1293,9 @@ impl EwfReader {
     /// [`Read`] impl, which layers position tracking on top.
     /// Requests of at least 1 MiB decode in up to four coarse parallel jobs,
     /// bypassing the decompressed-chunk LRU to preserve hot metadata pages.
+    /// Such a request decodes a chunk it covers only in part whole; when the
+    /// chunk is large next to the request, the page is kept for the next
+    /// large request, which on a sequential scan continues in that chunk.
     pub fn read_at(&self, buf: &mut [u8], offset: u64) -> Result<usize> {
         if buf.len() >= 1024 * 1024 {
             return self.read_bulk_at(buf, offset);

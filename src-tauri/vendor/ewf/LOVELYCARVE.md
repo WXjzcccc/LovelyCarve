@@ -88,6 +88,22 @@ Local changes:
   10 887 MiB/s), and a shared reader now does better than they do. Both
   images' stored MD5s still match, and 40 threads reading through one reader
   return the old reader's bytes.
+- Keep large chunks that bulk reads cover only in part. A bulk read decodes
+  such a chunk whole for the part it needs, and a sequential scan starts each
+  read in the chunk the previous one ended in: with 16 MiB chunks (EnCase
+  "32768 sectors per chunk") 4 MiB reads decoded every chunk four times (five
+  when they do not start on a chunk boundary) and 1 MiB reads sixteen times.
+  A partly covered chunk larger than a sixteenth of the read now decodes into
+  one of two pages the reader keeps for the next bulk read (`KeptPages` in
+  `src/reader/bulk.rs`); full chunks still decode from the source straight into
+  the caller's buffer. The pages are separate from the chunk LRU, which bulk
+  reads still neither use nor fill, so a scan evicts no metadata pages and a
+  bulk read is never served from a page a small read cached. A bulk read is
+  at least 1 MiB, so 32 KiB and 64 KiB chunks are never kept and read exactly
+  as before. A chunk whose decode fails is never kept: every read that covers
+  it fails with the same error as before. The page a miss evicts is decoded
+  into again instead of being freed, and a reader holds at most two such
+  chunks (32 MiB with 16 MiB chunks).
 
 Run `just test-vendor ewf` from the repository root. Adapter tests are part of `just test`.
 Large external corpus tests remain opt-in via EWF_TEST_CORPUS; they are not claimed
@@ -106,6 +122,47 @@ because bulk jobs fetch several stored chunks at once. The compatibility suite
 covers checksum and decoded-length rejection; `segment_source.rs` tests
 concurrent reads through a named segment and the refusal to reopen a segment
 that changed after open.
+
+`tests/bulk_reads.rs` also serializes EnCase images with 2 MiB chunks and a
+final partial chunk. Sequential bulk reads within a chunk, reads that drift
+across chunk boundaries and reads longer than a chunk return the media bytes
+and read every chunk's stored bytes exactly once. A raw chunk with a wrong
+Adler-32 trailer fails every bulk read that covers it, in part or whole, with
+the error a small read of it reports; an injected I/O failure fails every
+read that covers the chunk on a second pass too, and reads succeed again once
+the failure stops. A scan leaves a chunk the LRU holds there and still reads
+it from the source, and a 32 KiB chunk that two 1 MiB reads share is decoded
+by both, as before.
+
+Measured 2026-12-05 on a 20 GiB Linux server E01 with 16 MiB chunks, over a
+2 GiB region with 714 MiB stored, against the unmodified crate in the same
+process (renamed `ewf-base`, see `docs/PERFORMANCE.md`). Both open the image
+as the desktop does (`open_segments_lazy(&paths, 128, 8)`) and are built
+with the desktop's size-first release profile and `zlib-rs`, warm OS cache,
+pinned to the i9-13980HX P-cores with a 16-thread pool, two interleaved
+rounds. Stored bytes read from the segment per stored byte in the region,
+and MiB/s of each round, before → after:
+
+| Reads | Stored bytes decoded | MiB/s |
+| --- | ---: | ---: |
+| 4 MiB, sequential, from a chunk boundary | 4.00 → 1.00 | 166, 165 → 676, 669 |
+| 4 MiB, sequential, from 1 MiB into a chunk | 4.98 → 1.00 | 134, 133 → 672, 668 |
+| 1 MiB, sequential, from 1 MiB into a chunk | 15.93 → 1.00 | 42.6, 42.5 → 681, 685 |
+| 16 MiB, sequential, from 1 MiB into a chunk | 1.99 → 1.00 | 319, 321 → 668, 675 |
+| 4 MiB windows taken in turn by 8 threads, a reader each | 4.98 → 4.94 | 847, 853 → 956, 989 |
+
+After the change every sequential pattern runs at the speed of decoding each
+chunk once. The last row is the host's carving scan: each worker reads
+through a reader of its own and consecutive windows go to different workers,
+so the four windows of a chunk are still decoded in four readers; it gains
+about 12 % only because a miss decodes into the evicted page instead of a
+new 16 MiB allocation. The same region re-encoded with 32 KiB chunks reads
+1.00–1.03 stored bytes per stored byte before and after in every pattern,
+and its speeds stay within ±3 % in both directions (three rounds; 1 MiB
+reads 1 707, 1 724, 1 698 → 1 728, 1 708, 1 699 MiB/s). The committed
+fixtures (`ntfs_sample`, `multiseg_v1`, `ewfacquire_clean`,
+`zeros_128s_compressed`) read the same stored bytes before and after. Every
+pattern returned the same bytes from both versions.
 
 Measured 2026-11-29 on a 3.3 GiB EnCase E01 (80 GiB logical; the regions read
 hold real data), warm OS cache, the process pinned to the i9-13980HX P-cores,
