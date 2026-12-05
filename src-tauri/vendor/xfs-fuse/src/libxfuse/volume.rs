@@ -162,6 +162,10 @@ impl<R: Read + Seek> Volume<R> {
         Err(ENOENT)
     }
 
+    /// The entries of directory `parent_ino`, kept for later lookups. The
+    /// cache drops the directory used longest ago: a path lookup touches every
+    /// directory above its target, so those stay while the directories below
+    /// them come and go.
     fn directory_entries(&mut self, parent_ino: XfsIno) -> Result<&[DirEntry], i32> {
         SUPERBLOCK.set(self.sb);
         let position = match self
@@ -169,24 +173,14 @@ impl<R: Read + Seek> Volume<R> {
             .iter()
             .position(|directory| directory.inode == parent_ino)
         {
-            Some(position) => position,
+            Some(position) => {
+                if let Some(directory) = self.directories.remove(position) {
+                    self.directories.push_back(directory);
+                }
+                self.directories.len() - 1
+            }
             None => {
-                let entries = catch_xfs_panic(|| {
-                    let inode = self.read_dinode(parent_ino)?;
-                    if inode.di_core.stat(parent_ino)?.kind != FileType::Directory {
-                        return Err(EIO);
-                    }
-                    super::directory::read(
-                        &mut self.device,
-                        &self.sb,
-                        &inode,
-                        if parent_ino == 1 {
-                            self.sb.sb_rootino
-                        } else {
-                            parent_ino
-                        },
-                    )
-                })?;
+                let entries = self.read_directory_entries(parent_ino)?;
                 while self.directories.len() >= 32
                     || self
                         .directories
@@ -213,6 +207,43 @@ impl<R: Read + Seek> Volume<R> {
             }
         };
         Ok(&self.directories.get(position).ok_or(EIO)?.entries)
+    }
+
+    /// Reads every entry of directory `parent_ino` from the volume.
+    fn read_directory_entries(&mut self, parent_ino: XfsIno) -> Result<Vec<DirEntry>, i32> {
+        SUPERBLOCK.set(self.sb);
+        catch_xfs_panic(|| {
+            let inode = self.read_dinode(parent_ino)?;
+            if inode.di_core.stat(parent_ino)?.kind != FileType::Directory {
+                return Err(EIO);
+            }
+            super::directory::read(
+                &mut self.device,
+                &self.sb,
+                &inode,
+                if parent_ino == 1 {
+                    self.sb.sb_rootino
+                } else {
+                    parent_ino
+                },
+            )
+        })
+    }
+
+    /// The entries of directory `parent_ino` as [`Self::readdir`] returns
+    /// them, without keeping the directory for lookups: for a caller that
+    /// lists each directory once, such as a walk of the whole volume, which
+    /// would otherwise copy every name into the cache and push out the
+    /// directories its path lookups need.
+    pub fn read_directory(&mut self, parent_ino: XfsIno) -> Result<Vec<DirEntry>, i32> {
+        match self
+            .directories
+            .iter()
+            .find(|directory| directory.inode == parent_ino)
+        {
+            Some(directory) => Ok(directory.entries.clone()),
+            None => self.read_directory_entries(parent_ino),
+        }
     }
 
     /// Walk a `/`-rooted UTF-8 path from the root, returning the leaf inode.

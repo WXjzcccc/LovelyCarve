@@ -809,27 +809,12 @@ dependencies = [
 
 [[package]]
 name = "crc"
-version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49fc9a695bca7f35f5f4c15cddc84415f66a74ea78eef08e90c5024f2b540e23"
-dependencies = [
- "crc-catalog 1.1.1",
-]
-
-[[package]]
-name = "crc"
 version = "3.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d"
 dependencies = [
- "crc-catalog 2.5.0",
+ "crc-catalog",
 ]
-
-[[package]]
-name = "crc-catalog"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccaeedb56da03b09f598226e25e80088cb4cd25f316e6e4df7d695f0feeb1403"
 
 [[package]]
 name = "crc-catalog"
@@ -1279,7 +1264,7 @@ name = "ext4-view"
 version = "1.0.0"
 dependencies = [
  "bitflags 2.13.2",
- "crc 3.4.0",
+ "crc",
  "crc32c",
 ]
 
@@ -1359,7 +1344,7 @@ dependencies = [
  "aes 0.8.4",
  "aes-kw",
  "base64 0.22.1",
- "crc 3.4.0",
+ "crc",
  "flate2",
  "hmac",
  "pbkdf2",
@@ -1606,7 +1591,7 @@ name = "gpt"
 version = "4.1.0"
 dependencies = [
  "bitflags 2.13.2",
- "crc 3.4.0",
+ "crc",
  "simple-bytes",
  "uuid",
 ]
@@ -2091,7 +2076,7 @@ name = "jffs2"
 version = "0.2.1"
 dependencies = [
  "anyhow",
- "crc 3.4.0",
+ "crc",
  "flate2",
  "lzokay",
 ]
@@ -2618,7 +2603,7 @@ name = "lzma-rs"
 version = "0.3.0"
 dependencies = [
  "byteorder",
- "crc 3.4.0",
+ "crc",
 ]
 
 [[package]]
@@ -4849,7 +4834,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "byteorder",
- "crc 3.4.0",
+ "crc",
  "flate2",
  "lzokay",
  "ms-compress-ruzstd",
@@ -5385,7 +5370,7 @@ dependencies = [
  "bincode-next 2.1.0",
  "bitflags 2.13.2",
  "byteorder",
- "crc 2.1.0",
+ "crc32c",
  "enum_dispatch",
  "num-derive 0.4.2",
  "num-traits",

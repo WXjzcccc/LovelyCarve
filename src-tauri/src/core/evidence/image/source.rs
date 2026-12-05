@@ -389,6 +389,38 @@ impl ImageSource {
         }
     }
 
+    /// Bytes a read miss decodes at once when that is more than a located
+    /// cache block: the chunk of an E01 is decompressed whole, whatever part
+    /// of it was asked for. `None` for sources whose misses cost about the
+    /// bytes they fill.
+    pub(super) fn decode_unit(&self) -> Option<u64> {
+        match self {
+            Self::Ewf { reader, .. } => Some(reader.chunk_size()),
+            Self::Indexed { .. }
+            | Self::Raw { .. }
+            | Self::SplitRaw { .. }
+            | Self::Cue { .. }
+            | Self::Vmdk { .. }
+            | Self::Qcow2 { .. }
+            | Self::Phdi { .. }
+            | Self::Vdi { .. }
+            | Self::VhdFamily { .. }
+            | Self::Dmg { .. }
+            | Self::Pmfx { .. }
+            | Self::Assembled { .. }
+            | Self::Docker { .. }
+            | Self::Tar { .. }
+            | Self::Zip { .. }
+            | Self::Sevenz { .. }
+            | Self::Ad1 { .. }
+            | Self::Block { .. }
+            | Self::Folder { .. }
+            | Self::Ldplayer { .. }
+            | Self::NestedRaw { .. }
+            | Self::NestedQcow2 { .. } => None,
+        }
+    }
+
     /// Whether every read goes to a file or a device by itself, with no cache
     /// or mapping that keeps the bytes next to it for the following one.
     pub(super) fn is_uncached(&self) -> bool {

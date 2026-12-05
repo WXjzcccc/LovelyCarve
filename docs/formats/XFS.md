@@ -102,7 +102,8 @@ XFS 由 BSD-2-Clause 的纯 Rust `xfs-fuse`（xfuse）本地 fork 读取，没�
 - `vendor/xfs-fuse/src/libxfuse/sb.rs`：fallible superblock 与 geometry/feature 验证。
 - `dinode.rs`：按 data/attr fork 的实际容量解码 bmap root，不靠猜测指针间距。
 - `logical.rs`：extent list/B-tree 的统一校验、循环/层级/计数限制及 exact reads；只缓存一个当前文件计划。
-- `directory.rs` / `legacy_dir.rs`：v2/v3 数据枚举与 v1 目录；缓存最多 32 个目录、250000 个条目。
+- `directory.rs` / `legacy_dir.rs`：v2/v3 数据枚举与 v1 目录；路径解析用的目录缓存最多 32 个目录、250000 个条目，淘汰最久未用的一个，解析经过的上级目录因此一直留在缓存里。应用列目录用 `Volume::read_directory`，结果不进缓存。
+- `checked.rs`：V5 元数据块与 inode 的 CRC32C 用 `crc32c` 计算，有 CPU 指令时用指令。
 - `attributes.rs`：内联、leaf/node/bmap、remote、精确名字与 payload 来源；单值 64 KiB、集合 64 MiB，node 遍历最多 65536 块。
 - `symlink_extent.rs`：按 inode 逻辑长度解码 target，V5 每块 offset/address/owner/UUID/CRC 校验。
 - `core/filesystem/volumes/xfs.rs` 与 `fs_dispatch.rs`：raw node ID、可寻址读取、时间/链接/来源映射；原证据及分区身份不变。

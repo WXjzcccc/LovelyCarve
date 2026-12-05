@@ -72,26 +72,29 @@ fn list_ahead<L: FnMut(&str) -> Listing, T>(
 
 /// How many threads list the directories of `volume_key`.
 ///
-/// More than one for ext volumes: a listing reads a few blocks here and there
-/// and spends the rest on decoding them, and a thread opens the volume at no
-/// cost with what the session keeps of it.
+/// More than one for ext and XFS volumes, and for LVM partitions whose logical
+/// volumes hold no other file system: a listing reads a few metadata blocks
+/// here and there and spends the rest on decoding them (in an E01 with large
+/// chunks, on decompressing the chunks that hold them), and a thread opens
+/// such a volume at almost no cost: ext with what the session keeps of it, XFS
+/// by reading its superblock and root inode.
 fn listing_threads(image: &Arc<EvidenceSession>, volume_key: &str) -> usize {
     if image.is_live() {
         return 1;
     }
-    let is_ext = volume_key
+    let lists_ahead = |kind| matches!(kind, PartitionKind::Ext4 | PartitionKind::Xfs);
+    let listed_ahead = volume_key
         .strip_prefix("part:")
         .and_then(|number| find_partition(image, number).ok())
         .is_some_and(|partition| match partition.kind {
-            PartitionKind::Ext4 => true,
             // Every logical volume is walked with the partition.
             PartitionKind::Lvm => LvmVolume::open(image, partition).is_ok_and(|lvm| {
                 let mut kinds = lvm.logical_volumes.iter().map(|volume| volume.kind);
-                kinds.all(|kind| !holds_files(kind) || kind == PartitionKind::Ext4)
+                kinds.all(|kind| !holds_files(kind) || lists_ahead(kind))
             }),
-            _ => false,
+            kind => lists_ahead(kind),
         });
-    if is_ext {
+    if listed_ahead {
         std::thread::available_parallelism()
             .map_or(1, usize::from)
             .min(MAX_LISTERS)
@@ -347,6 +350,36 @@ mod tests {
                 assert!(listed.into_inner() >= limit.min(40));
             }
         }
+    }
+
+    #[test]
+    fn an_xfs_volume_is_listed_ahead_with_the_rows_of_one_thread() {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new().expect("temporary image");
+        file.write_all(include_bytes!(
+            "../../../../../vendor/xfs-fuse/test_data/minimal-v4.bin"
+        ))
+        .expect("write image");
+        let image = Arc::new(EvidenceSession::open(file.path()).expect("open image"));
+        let partition = image
+            .partitions
+            .iter()
+            .find(|partition| partition.kind == PartitionKind::Xfs)
+            .expect("an XFS partition");
+        let key = format!("part:{}", partition.id);
+        let parallel = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(MAX_LISTERS);
+        assert_eq!(listing_threads(&image, &key), parallel);
+
+        let start = || {
+            let mut session = FsSession::new(&image);
+            move |id: &str| session.children(id)
+        };
+        let alone = list_ahead(1, &key, &start, walk(usize::MAX));
+        assert!(alone.len() > 2, "{alone:?}");
+        assert_eq!(with_listings(&image, &key, walk(usize::MAX)), alone);
+        assert_eq!(list_ahead(4, &key, &start, walk(usize::MAX)), alone);
     }
 
     #[test]

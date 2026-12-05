@@ -1,6 +1,6 @@
 # 后端探针与基准
 
-源码按职责分类；Cargo.toml 显式登记全部 52 个 example，目标名称保持稳定。
+源码按职责分类；Cargo.toml 显式登记全部 54 个 example，目标名称保持稳定。
 使用仓库根 Justfile：`just run-example <name> [args]`，编译验证使用 `just check-examples`。
 
 仅读取源字节、分区或 RAID 的探针使用 `evidence::image::DiskImage`；调用文件树、预览、索引、插件浏览或挂载的探针使用 `filesystem::evidence_session::EvidenceSession`。RAID 的成员仍为字节读者，选择或组装目标后再包装浏览会话。
@@ -27,9 +27,9 @@
 
 ## catalog
 
-`benchmark_flat_page`, `benchmark_volume_index`, `probe_btrfs_snapshot`, `probe_refs_snapshot`, `probe_snapshot`
+`benchmark_flat_page`, `benchmark_volume_index`, `probe_btrfs_snapshot`, `probe_refs_snapshot`, `probe_snapshot`, `profile_walk`
 
-`just run-example-fast benchmark_volume_index --image <image> [--volume <卷键>] [--rounds N]` 把一个卷（默认最大的卷）直接遍历成卷索引，按阶段计时：遍历、排布、写入、打开与完整校验，再对写出的文件计时若干读取；NTFS 卷另报记录扫描单独的耗时。`--entries <行数>` 改用生成的行，不需要镜像。`just run-example-fast benchmark_flat_page <image> [卷键]` 计时全显列表在卷索引上的分页、筛选、排序与扩展名统计，并与无索引时的实时遍历对比。`just run-example probe_snapshot <image> [卷键]` 只计时卷遍历。
+`just run-example-fast benchmark_volume_index --image <image> [--volume <卷键>] [--rounds N]` 把一个卷（默认最大的卷）直接遍历成卷索引，按阶段计时：遍历、排布、写入、打开与完整校验，并输出写入行的摘要（`digest`，不含镜像 ID 与建立时间，用于比较两个版本或两种来源的结果），再对写出的文件计时若干读取；NTFS 卷另报记录扫描单独的耗时。`just run-example-fast profile_walk <image> <卷键> [轮数]` 在 Windows x64 上对单线程的目录遍历采样剖析，报告热点函数、源码行以及分配与复制由谁引起；需要带行号表编译，见[性能分析与优化](../../docs/PERFORMANCE.md#profile_walk)。`--entries <行数>` 改用生成的行，不需要镜像。`just run-example-fast benchmark_flat_page <image> [卷键]` 计时全显列表在卷索引上的分页、筛选、排序与扩展名统计，并与无索引时的实时遍历对比。`just run-example probe_snapshot <image> [卷键]` 只计时卷遍历。
 
 ## casework
 

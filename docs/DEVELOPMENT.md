@@ -176,11 +176,12 @@ PR 由 `Windows tests`（`windows-tests.yml`）在 `windows-2025` 上执行 `jus
 ```text
 just run-example-fast benchmark_volume_index --image <image-path>
 just run-example-fast benchmark_volume_index --entries 1000000
+just run-example-fast profile_walk <image-path> <volume-key>
 just run-example-fast probe_partitions <image-path>
 just run-example probe_carve <image-path>
 ```
 
-优化前后核对结果、长度和校验值：分页需要稳定顺序，并行扫描需要稳定合并，缓存需要有界容量和明确的清理点。增加并发时同时测量目录浏览等前台交互，不能只提高后台吞吐。失败、取消、短读和 SQLite 忙等待同样属于性能验证范围。
+定位瓶颈的步骤（分层对照、计数、采样剖析、离线重放缓存方案）与一个完整的案例见[性能分析与优化](PERFORMANCE.md)。优化前后核对结果、长度和校验值：分页需要稳定顺序，并行扫描需要稳定合并，缓存需要有界容量和明确的清理点。增加并发时同时测量目录浏览等前台交互，不能只提高后台吞吐。失败、取消、短读和 SQLite 忙等待同样属于性能验证范围。
 
 源盘 MD5 的可选全量对比测试使用 `EWF_HASH_IMAGE=<镜像路径>` 和 `just test image_hash_external_benchmark --lib --release -- --ignored --nocapture`。测试在相同读取器上交替运行当前 `fast-md5` 命令流水线与 RustCrypto 对照流水线，核对完整逻辑长度、证据稳定性、严格读取及内嵌采集 MD5；未提供样本时不会执行。它不清除系统文件缓存，应把缓存状态和构建 profile 一并记录。
 

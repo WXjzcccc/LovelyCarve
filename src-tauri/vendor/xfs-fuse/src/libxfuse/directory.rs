@@ -165,15 +165,17 @@ pub(crate) fn read<R: BufRead + Reader + Seek>(
 }
 
 fn validate(entries: Vec<DirEntry>) -> Result<Vec<DirEntry>, i32> {
-    let mut names = HashSet::new();
-    for entry in &entries {
-        if entry.ino == 0
-            || entry.name.is_empty()
-            || entry.name.contains(&0)
-            || entry.name.contains(&b'/')
-            || !names.insert(entry.name.clone())
-        {
-            return Err(EIO);
+    {
+        let mut names = HashSet::with_capacity(entries.len());
+        for entry in &entries {
+            if entry.ino == 0
+                || entry.name.is_empty()
+                || entry.name.contains(&0)
+                || entry.name.contains(&b'/')
+                || !names.insert(entry.name.as_slice())
+            {
+                return Err(EIO);
+            }
         }
     }
     Ok(entries)

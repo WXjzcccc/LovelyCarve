@@ -51,7 +51,19 @@ fn synthetic_xfs_dispatch_preserves_names_and_logical_reads() {
         parse_xfs_id(&raw_nodes[0].id).unwrap().1.ends_with(&[0xff])
             || parse_xfs_id(&raw_nodes[0].id).unwrap().1.ends_with(&[0xfe])
     );
+    for node in &children {
+        let (_, path) = parse_xfs_id(&node.id).unwrap();
+        assert_eq!(node.id, volume.node_id(&path));
+        assert_eq!(
+            node.parent_id.as_deref(),
+            Some(format!("part:{}", partition.id).as_str())
+        );
+    }
     let link = children.iter().find(|node| node.name == "link").unwrap();
+    assert_eq!(
+        link.id,
+        format!("xfs:part:{}:{}", partition.id, hex::encode("/link"))
+    );
     assert_eq!(link.link_target.as_deref(), Some("data"));
     assert!(link.timestamps.birth.is_none());
     assert_eq!(volume.read_file("/link", 2).unwrap(), b"da");
@@ -102,6 +114,72 @@ fn synthetic_xfs_dispatch_preserves_names_and_logical_reads() {
         data.timestamps.accessed.as_deref(),
         Some("1969-12-31T23:59:58.000000123+00:00")
     );
+}
+
+#[test]
+fn id_paths_decode_as_hex_does() {
+    use super::text::decode_hex_path;
+    for text in [
+        "",
+        "2f",
+        "2F",
+        "2f6c696e6b",
+        "ff00Fe",
+        "2",
+        "2g",
+        "zz",
+        "2f6",
+        "é1",
+    ] {
+        assert_eq!(decode_hex_path(text), hex::decode(text).ok(), "{text:?}");
+    }
+}
+
+#[test]
+fn raw_times_format_as_chrono_does() {
+    use super::text::raw_time_to_rfc3339;
+    use chrono::{DateTime, Utc};
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut cases: Vec<(i64, u32)> = vec![
+        (0, 0),
+        (-1, 999_999_999),
+        (-2, 123),
+        // A leap second, and the edges of four-digit years.
+        (59, 1_500_000_000),
+        (-62_167_219_200, 0),
+        (-62_167_219_201, 5),
+        (253_402_300_799, 999_000_000),
+        (253_402_300_800, 0),
+        (i64::from(i32::MIN), 1_000),
+        (i64::from(i32::MAX), 10_000_000),
+        (i64::MAX, 0),
+    ];
+    for _ in 0..20_000 {
+        // About 9500 years either side of 1970.
+        let seconds = (next() % 600_000_000_000) as i64 - 300_000_000_000;
+        let nanoseconds = match next() % 4 {
+            0 => 0,
+            1 => (next() % 1000) as u32 * 1_000_000,
+            2 => (next() % 1_000_000) as u32 * 1_000,
+            _ => (next() % 1_000_000_000) as u32,
+        };
+        cases.push((seconds, nanoseconds));
+    }
+    for (seconds, nanoseconds) in cases {
+        let expected =
+            DateTime::<Utc>::from_timestamp(seconds, nanoseconds).map(|time| time.to_rfc3339());
+        assert_eq!(
+            raw_time_to_rfc3339((seconds, nanoseconds)),
+            expected,
+            "{seconds} s {nanoseconds} ns"
+        );
+    }
 }
 
 #[test]

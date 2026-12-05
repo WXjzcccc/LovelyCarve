@@ -17,5 +17,13 @@ and data caches are bounded and volume-local. Raw path bytes remain lossless.
 
 No libfsxfs C code or corpus is copied or linked. BSD-2-Clause remains the
 vendored crate license. Synthetic test data is generated locally; see test_data.
+
+Performance patches for whole-volume walks: CRC32C comes from the `crc32c` crate
+(the CPU instruction where there is one; `crc` built its 256-entry table on every
+check and stays a dev-dependency as the tests' independent reference); the
+directory cache evicts the least recently used directory instead of the oldest,
+so path lookups keep the directories above their target; `read_directory` lists
+a directory without caching it; name validation borrows the names; an inode is
+read into a stack buffer.
 Full 82-function mapping, host integration and unverified real-image/oracle limits:
 [docs/formats/XFS.md](../../../docs/formats/XFS.md).

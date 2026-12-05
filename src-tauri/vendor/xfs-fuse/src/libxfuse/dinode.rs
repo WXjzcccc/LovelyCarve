@@ -92,20 +92,23 @@ impl Dinode {
         let off = superblock.inode_offset(inode_number)?;
 
         buf_reader.seek(SeekFrom::Start(off)).map_err(|_| EIO)?;
-        let mut raw = vec![0u8; superblock.inode_size()];
-        buf_reader.read_exact(&mut raw).map_err(|_| EIO)?;
+        // Inodes are 256 to 2048 bytes; the superblock check enforces it.
+        let mut buffer = [0u8; 2048];
+        let raw = buffer.get_mut(..superblock.inode_size()).ok_or(EIO)?;
+        buf_reader.read_exact(raw).map_err(|_| EIO)?;
+        let raw: &[u8] = raw;
         let config = bincode_next::config::standard()
             .with_big_endian()
             .with_fixed_int_encoding();
         if raw.get(4) == Some(&3) {
-            super::checked::crc(&raw, 100)?;
-            if super::checked::u64be(&raw, 152)? != inode_number
-                || super::checked::bytes(&raw, 160, 16)? != superblock.metadata_uuid.as_bytes()
+            super::checked::crc(raw, 100)?;
+            if super::checked::u64be(raw, 152)? != inode_number
+                || super::checked::bytes(raw, 160, 16)? != superblock.metadata_uuid.as_bytes()
             {
                 return Err(EIO);
             }
         }
-        let reader = bincode_next::de::read::SliceReader::new(&raw[..]);
+        let reader = bincode_next::de::read::SliceReader::new(raw);
         let mut decoder = bincode_next::de::DecoderImpl::new(reader, config, ());
 
         let di_core = DinodeCore::decode(&mut decoder).map_err(|_| EIO)?;
@@ -146,7 +149,7 @@ impl Dinode {
                     if !superblock.has_dirv2() {
                         let length = usize::try_from(di_core.di_size).map_err(|_| EIO)?;
                         di_u = Some(DiU::LegacyLocal(
-                            super::checked::bytes(&raw, literal_start, length)?.to_vec(),
+                            super::checked::bytes(raw, literal_start, length)?.to_vec(),
                         ));
                     } else {
                         let mut dir_sf = Dir2Sf::decode(&mut decoder).map_err(|_| EIO)?;

@@ -557,6 +557,58 @@ fn block_cache_hits_share_the_cached_allocation() {
 }
 
 #[test]
+fn block_cache_finds_every_block_it_keeps_after_evictions() {
+    let block = |value: u8| -> Arc<[u8]> { vec![value; 4].into() };
+    let mut cache = BlockCache::new(3);
+    for number in 0..3u8 {
+        cache.insert(u64::from(number), block(number));
+    }
+    // Block 1 gets a second chance: the next two inserts evict blocks 0 and 2.
+    assert!(cache.get(1).is_some());
+    cache.insert(3, block(3));
+    cache.insert(4, block(4));
+    let kept: Vec<Option<u8>> = (0..5)
+        .map(|number| cache.get(number).map(|data| data[0]))
+        .collect();
+    assert_eq!(kept, vec![None, Some(1), None, Some(3), Some(4)]);
+
+    // A block inserted again replaces its bytes in place.
+    cache.insert(3, block(30));
+    assert_eq!(cache.get(3).map(|data| data[0]), Some(30));
+    assert_eq!(cache.slots.iter().flatten().count(), 3);
+}
+
+#[test]
+fn an_e01_miss_decodes_its_whole_chunk() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ewf/tests/data/ntfs_sample.E01");
+    let image = DiskImage::open(&path).expect("open the E01 sample");
+    assert_eq!(image.source.decode_unit(), Some(32 * 1024));
+}
+
+#[test]
+fn block_cache_capacity_follows_the_bytes_a_miss_decodes() {
+    const MIB: u64 = 1024 * 1024;
+    assert_eq!(
+        default_block_cache_capacity_mib(None),
+        DEFAULT_CACHE_CAPACITY_MIB
+    );
+    // The 32 KiB chunks most E01 images have.
+    assert_eq!(
+        default_block_cache_capacity_mib(Some(32 * 1024)),
+        DEFAULT_CACHE_CAPACITY_MIB
+    );
+    assert_eq!(default_block_cache_capacity_mib(Some(MIB)), 16);
+    assert_eq!(
+        default_block_cache_capacity_mib(Some(16 * MIB)),
+        MAX_CACHE_CAPACITY_MIB
+    );
+    assert_eq!(
+        default_block_cache_capacity_mib(Some(u64::MAX)),
+        MAX_CACHE_CAPACITY_MIB
+    );
+}
+
+#[test]
 fn block_cache_capacity_config_maps_mib_to_slots() {
     assert_eq!(
         normalize_block_cache_capacity_mib(None),

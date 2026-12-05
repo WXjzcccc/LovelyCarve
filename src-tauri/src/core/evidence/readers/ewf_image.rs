@@ -187,6 +187,10 @@ impl EwfHandle {
     pub fn bytes_per_sector(&self) -> usize {
         self.reader.bytes_per_sector() as usize
     }
+    /// Bytes of one chunk, the unit the image is compressed and read in.
+    pub fn chunk_size(&self) -> u64 {
+        self.reader.chunk_size()
+    }
     pub fn acquiry_info(&self) -> &EwfAcquiryInfo {
         &self.acquiry
     }

@@ -177,9 +177,9 @@ impl DiskImage {
         progress: OpenObserver<'_>,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> anyhow::Result<Self> {
-        let block_cache = source
-            .is_ffi_backed()
-            .then(|| SharedBlockCache::new(configured_block_cache_slot_count()));
+        let block_cache = source.is_ffi_backed().then(|| {
+            SharedBlockCache::new(configured_block_cache_slot_count(source.decode_unit()))
+        });
         let bad_regions = Mutex::new(Vec::new());
 
         let mut sector_size = source.sector_size();

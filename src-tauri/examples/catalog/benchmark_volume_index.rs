@@ -14,9 +14,10 @@
 //! `--entries`, the rows are generated instead: a tree of directories, eight
 //! to a level, holding the files between them.
 //!
-//! A round is timed by stage (rows, layout, write, open, full check), and the
-//! file of the last round then answers a few reads. The report is one JSON
-//! object.
+//! A round is timed by stage (rows, layout, write, open, full check) and
+//! digests the rows it wrote, so that two builds of the same volume can be
+//! compared; the file of the last round then answers a few reads. The report
+//! is one JSON object.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -353,6 +354,7 @@ fn time_round(
     let open_ms = millis(started);
     let started = Instant::now();
     index.verify()?;
+    let verify_ms = millis(started);
     let round = Round {
         rows: index.row_count(),
         rows_ms,
@@ -365,9 +367,23 @@ fn time_round(
         bytes,
         bytes_per_row: bytes as f64 / f64::from(index.row_count().max(1)),
         open_ms,
-        verify_ms: millis(started),
+        verify_ms,
+        digest: rows_digest(&index)?,
     };
     Ok((round, truncated))
+}
+
+/// A digest of every row of `index` in its order: the node and the path. Two
+/// indexes of the same rows have the same digest, whatever the image id and
+/// build time in their headers.
+fn rows_digest(index: &VolumeIndex) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for row in 0..index.row_count() {
+        let node = bridge::node_of(index.entry(row)?);
+        hasher.update(format!("{node:?}\t{}\n", index.path(row)?).as_bytes());
+    }
+    Ok(hex::encode(&hasher.finalize()[..8]))
 }
 
 /// Times a few reads against the file, each on a freshly opened index, so the
@@ -595,6 +611,8 @@ struct Round {
     bytes_per_row: f64,
     open_ms: f64,
     verify_ms: f64,
+    /// Digest of the rows read back from the file ([`rows_digest`]).
+    digest: String,
 }
 
 #[derive(Debug, Serialize)]

@@ -5,9 +5,12 @@
 //! parsing the superblock + root inode costs ~5–15 ms on a cold image, so a
 //! whole-volume snapshot walk would otherwise pay that per directory; holding
 //! the handle (and caching the `XfsVolume` itself in
-//! [`crate::core::filesystem::tree::fs_tree::FsSession`]) keeps it to one parse per walk.
-//! Live IPC calls still open their own `XfsVolume`, so the mutex is
-//! uncontended outside the single-threaded walker.
+//! [`crate::core::filesystem::tree::fs_tree::FsSession`]) keeps it to one parse
+//! per session. Live IPC calls open their own `XfsVolume`, and each thread of
+//! a walk that lists ahead has its own session, so the mutex is uncontended.
+//!
+//! A listing reads the directory without keeping it in the crate's directory
+//! cache, which holds the directories above it for the path lookups instead.
 //!
 //! Node IDs encode the absolute raw POSIX path inside the volume as hex bytes:
 //! `xfs:part:{N}:{hex(/path/to/entry)}`. The empty-hex form denotes the
@@ -24,7 +27,6 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Result};
-use chrono::{DateTime, Utc};
 use xfs_fuse::{FileType, Volume, XfsIno};
 
 use crate::core::common::error::Failure;
@@ -34,7 +36,10 @@ use crate::core::evidence::partitions::lvm2::layout::LinearLayout;
 use crate::core::filesystem::tree::fs_tree::{
     detect_mime_bytes, shannon_entropy, FsDataRun, FsNode, FsStat, Mactb, NodeKind,
 };
-use crate::core::filesystem::volumes::lvm::{physical_runs, read_backing_range, LvmVolume};
+use crate::core::filesystem::volumes::lvm::{physical_runs, read_backing_into, LvmVolume};
+
+mod text;
+use text::{decode_hex_path, push_hex, raw_time_to_rfc3339};
 
 const SAMPLE_BYTES: usize = 4096;
 const STREAM_FLOOR: usize = 64 * 1024;
@@ -80,15 +85,6 @@ pub fn parse_xfs_id(id: &str) -> Option<(XfsSource, Vec<u8>)> {
             Some((XfsSource::Lvm { part_id, lv_index }, path))
         }
         _ => None,
-    }
-}
-
-fn decode_hex_path(hex_path: &str) -> Option<Vec<u8>> {
-    if hex_path.is_empty() {
-        Some(Vec::new())
-    } else {
-        let bytes = hex::decode(hex_path).ok()?;
-        Some(bytes)
     }
 }
 
@@ -216,12 +212,21 @@ impl XfsVolume {
     pub fn children(&self, path: impl AsRef<[u8]>) -> Result<Vec<FsNode>> {
         let path = path.as_ref();
         let parent_id = self.node_id(path);
-        let parent_path = path.to_vec();
+        // The id of an entry is this prefix followed by the hex of its name:
+        // the hex of `path/name`, without encoding the path again per entry.
+        let mut entry_id_prefix = self.id_prefix();
+        push_hex(&mut entry_id_prefix, path);
+        if !path.ends_with(b"/") {
+            push_hex(&mut entry_id_prefix, b"/");
+        }
         self.with_volume(|vol| {
             let parent_ino = lookup_path_resilient(vol, path)
                 .map_err(|err| anyhow!("XFS lookup_path {path:?}: errno {err}"))?;
+            // Read without keeping the directory: a listing is not looked up
+            // in again, and the directories above it stay cached for the next
+            // path lookup.
             let entries = vol
-                .readdir(parent_ino)
+                .read_directory(parent_ino)
                 .map_err(|err| anyhow!("XFS readdir {path:?}: errno {err}"))?;
 
             if entries.len() > MAX_CHILDREN_PER_DIR {
@@ -240,7 +245,7 @@ impl XfsVolume {
                     Err(err) => {
                         tracing::debug!(
                             "skip unreadable XFS entry {}/{} ino={} errno={err}",
-                            String::from_utf8_lossy(&parent_path),
+                            String::from_utf8_lossy(path),
                             name,
                             entry.ino
                         );
@@ -253,9 +258,11 @@ impl XfsVolume {
                 let kind = node_kind_from_filetype(attr.kind);
                 let size = attr.size;
                 let timestamps = attr_timestamps(&attr);
-                let child_path = join_unix(&parent_path, &entry.name);
+                let mut id = String::with_capacity(entry_id_prefix.len() + 2 * entry.name.len());
+                id.push_str(&entry_id_prefix);
+                push_hex(&mut id, &entry.name);
                 out.push(FsNode {
-                    id: self.node_id(&child_path),
+                    id,
                     name,
                     parent_id: Some(parent_id.clone()),
                     kind,
@@ -280,12 +287,9 @@ impl XfsVolume {
                     has_snapshot: false,
                 });
             }
-            out.sort_by(|a, b| {
-                let ak = u8::from(a.kind != NodeKind::Dir);
-                let bk = u8::from(b.kind != NodeKind::Dir);
-                ak.cmp(&bk)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            });
+            // Directories first, then by lowercase name; the sort is stable,
+            // so names that differ only in case keep the directory's order.
+            out.sort_by_cached_key(|node| (node.kind != NodeKind::Dir, node.name.to_lowercase()));
             Ok(out)
         })
     }
@@ -554,12 +558,17 @@ impl XfsVolume {
         if path.is_empty() {
             return self.root_parent_id.clone();
         }
-        let hex = hex::encode(path);
+        let mut id = self.id_prefix();
+        push_hex(&mut id, path);
+        id
+    }
+
+    /// What the id of every node in this volume starts with; the hex of its
+    /// path follows.
+    fn id_prefix(&self) -> String {
         match self.source {
-            XfsSource::Partition(part_id) => format!("xfs:part:{part_id}:{hex}"),
-            XfsSource::Lvm { part_id, lv_index } => {
-                format!("xfs:lvm:{part_id}:{lv_index}:{hex}")
-            }
+            XfsSource::Partition(part_id) => format!("xfs:part:{part_id}:"),
+            XfsSource::Lvm { part_id, lv_index } => format!("xfs:lvm:{part_id}:{lv_index}:"),
         }
     }
 
@@ -648,31 +657,20 @@ fn node_kind_from_filetype(kind: FileType) -> NodeKind {
 }
 
 fn attr_timestamps(attr: &xfs_fuse::FileAttr) -> Mactb {
+    // The creation time is both `created` and `birth`.
+    let created = attr.raw_crtime.and_then(raw_time_to_rfc3339);
     Mactb {
         modified: raw_time_to_rfc3339(attr.raw_mtime),
         accessed: raw_time_to_rfc3339(attr.raw_atime),
-        created: attr.raw_crtime.and_then(raw_time_to_rfc3339),
+        birth: created.clone(),
+        created,
         mft_changed: raw_time_to_rfc3339(attr.raw_ctime),
-        birth: attr.raw_crtime.and_then(raw_time_to_rfc3339),
     }
-}
-
-fn raw_time_to_rfc3339((seconds, nanoseconds): (i64, u32)) -> Option<String> {
-    DateTime::<Utc>::from_timestamp(seconds, nanoseconds).map(|time| time.to_rfc3339())
-}
-
-fn join_unix(parent: &[u8], name: &[u8]) -> Vec<u8> {
-    let mut path = parent.to_vec();
-    if !path.ends_with(b"/") {
-        path.push(b'/');
-    }
-    path.extend_from_slice(name);
-    path
 }
 
 /// Cursor that exposes a partition slice of `DiskImage` as `std::io::Read +
-/// Seek`. Read-only by contract; the inner `image.read_range` returns owned
-/// copies, so there's no aliasing risk.
+/// Seek`. Read-only by contract: reads copy the image bytes into the caller's
+/// buffer.
 pub struct PartitionCursor {
     image: Arc<DiskImage>,
     layout: Option<LinearLayout>,
@@ -688,17 +686,15 @@ impl Read for PartitionCursor {
         }
         let remaining = self.length_bytes - self.position;
         let want = (buf.len() as u64).min(remaining) as usize;
-        let bytes = read_backing_range(
+        let copied = read_backing_into(
             &self.image,
             self.layout.as_ref(),
             self.base_offset
                 .checked_add(self.position)
                 .ok_or_else(|| io::Error::other("XFS backing offset overflow"))?,
-            want,
+            &mut buf[..want],
         )
         .map_err(|err| io::Error::other(err.to_string()))?;
-        let copied = bytes.len();
-        buf[..copied].copy_from_slice(&bytes);
         self.position += copied as u64;
         Ok(copied)
     }
