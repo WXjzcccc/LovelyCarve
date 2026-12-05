@@ -98,12 +98,20 @@ Local changes:
   `src/reader/bulk.rs`); full chunks still decode from the source straight into
   the caller's buffer. The pages are separate from the chunk LRU, which bulk
   reads still neither use nor fill, so a scan evicts no metadata pages and a
-  bulk read is never served from a page a small read cached. A bulk read is
-  at least 1 MiB, so 32 KiB and 64 KiB chunks are never kept and read exactly
-  as before. A chunk whose decode fails is never kept: every read that covers
-  it fails with the same error as before. The page a miss evicts is decoded
-  into again instead of being freed, and a reader holds at most two such
-  chunks (32 MiB with 16 MiB chunks).
+  bulk read is never served from a page a small read cached. Small reads do
+  take a chunk from the kept pages before decoding it, and the page then
+  enters the LRU as their own decode would have: a file read that extent
+  boundaries split into pieces under and over 1 MiB (XFS) decoded such a
+  chunk once for each. The other direction stays closed on purpose: reads
+  under 256 MiB cover 16 MiB chunks only in part, so a hash or export that
+  took chunks from the LRU would serve up to 128 of them (2 GiB) from memory
+  instead of reading them from the source. A bulk read is at least 1 MiB, so
+  32 KiB and 64 KiB chunks are never kept, small reads of them do not look,
+  and they read exactly as before. A chunk whose decode fails is never kept:
+  every read that covers it fails with the same error as before. The page a
+  miss evicts is decoded into again instead of being freed (unless the LRU
+  holds it too), and a reader holds at most two such chunks (32 MiB with
+  16 MiB chunks).
 
 Run `just test-vendor ewf` from the repository root. Adapter tests are part of `just test`.
 Large external corpus tests remain opt-in via EWF_TEST_CORPUS; they are not claimed
@@ -132,7 +140,9 @@ the error a small read of it reports; an injected I/O failure fails every
 read that covers the chunk on a second pass too, and reads succeed again once
 the failure stops. A scan leaves a chunk the LRU holds there and still reads
 it from the source, and a 32 KiB chunk that two 1 MiB reads share is decoded
-by both, as before.
+by both, as before. Small reads take the pages a bulk read kept, also outside
+the bytes it returned, and those pages stay in the LRU after the next bulk
+reads replace the kept pages.
 
 Measured 2026-12-05 on a 20 GiB Linux server E01 with 16 MiB chunks, over a
 2 GiB region with 714 MiB stored, against the unmodified crate in the same
@@ -163,6 +173,34 @@ reads 1 707, 1 724, 1 698 → 1 728, 1 708, 1 699 MiB/s). The committed
 fixtures (`ntfs_sample`, `multiseg_v1`, `ewfacquire_clean`,
 `zeros_128s_compressed`) read the same stored bytes before and after. Every
 pattern returned the same bytes from both versions.
+
+Small reads that look in the kept pages, measured 2026-12-05 the same way
+against the kept-pages version, with reads of mixed sizes: a file whose
+extents (64 KiB plus up to the given size, 4 KiB aligned) lie in image order
+with gaps, read in requests split at extent boundaries into one read per
+piece, as the XFS reader reads file content. Stored bytes read per stored
+byte of the chunks the extents cover, and MiB/s of two interleaved rounds,
+before → after:
+
+| Requests | Extents up to | Gaps up to | Stored bytes decoded | MiB/s |
+| --- | ---: | ---: | ---: | ---: |
+| 1 MiB | 8 MiB | 256 KiB | 2.00 → 1.27 | 325, 317 → 499, 490 |
+| 1 MiB | 8 MiB | 32 MiB | 1.84 → 1.67 | 97.3, 96.6 → 106.8, 105.6 |
+| 1 MiB | 64 MiB | 4 MiB | 1.46 → 1.04 | 439, 441 → 600, 603 |
+| 4 MiB | 16 MiB | 1 MiB | 1.79 → 1.06 | 340, 346 → 555, 565 |
+
+What remains is the other direction: the piece after a boundary lands in a
+chunk no bulk read kept, the small read decodes it into the LRU, and the next
+bulk read, which does not look there, decodes it again; large gaps make that
+common (second row). With 32 KiB chunks the same patterns read the same
+stored bytes before and after (1.01–1.03) and run within ±1.2 % (three
+rounds), as small reads of chunks that are never kept do not look. Through
+the host, streaming and hashing the 12 largest files (1.1 GB) of the same
+disk's XFS root in LVM (release-fast, P-cores, three interleaved runs each)
+decodes 154 → 139 chunks and takes 3.88–3.97 → 3.58–3.61 s with 1 MiB
+requests, and 138 → 133 chunks, 3.45–3.47 → 3.38–3.39 s with 4 MiB
+requests; the file SHA-256s are unchanged. Letting bulk reads look in the
+LRU as well would reach 126.
 
 Measured 2026-11-29 on a 3.3 GiB EnCase E01 (80 GiB logical; the regions read
 hold real data), warm OS cache, the process pinned to the i9-13980HX P-cores,

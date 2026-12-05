@@ -317,8 +317,8 @@ pub struct EwfReader {
     /// Pages are shared, so a hit copies only the requested bytes.
     cache: Mutex<LruCache<usize, Arc<Vec<u8>>>>,
     /// Large chunks that bulk reads covered only in part, decoded whole and
-    /// kept for the next bulk read. Separate from `cache`, which bulk reads
-    /// never touch.
+    /// kept for the next bulk read. Small reads take a chunk from here before
+    /// decoding it; bulk reads never touch `cache`.
     kept_pages: bulk::KeptPages,
     /// MD5 from hash/digest section (16 bytes), if present.
     stored_md5: Option<[u8; 16]>,
@@ -1195,7 +1195,9 @@ impl EwfReader {
     /// Takes `&self`: the compressed bytes are fetched with a positioned read
     /// (no shared cursor) and decompressed WITHOUT holding the cache lock, so
     /// distinct chunks decompress in parallel across threads. The lock is held
-    /// only for the brief cache probe and insert.
+    /// only for the brief cache probe and insert. A miss takes the page a bulk
+    /// read kept for the chunk, if there is one, instead of decoding the chunk
+    /// again; that page then enters the cache as the decode would have.
     fn read_chunk(&self, chunk_id: usize) -> Result<Arc<Vec<u8>>> {
         // Fast path: serve from cache. Recover a poisoned lock rather than
         // panic — a poisoned cache is still readable and a panic here would
@@ -1210,9 +1212,14 @@ impl EwfReader {
             }
         }
 
-        let mut page = chunk_decode::take_page(self.page_len()?);
-        self.decode_chunk_into(chunk_id, &mut page)?;
-        let page = Arc::new(page);
+        let page = match self.peek_kept_page(chunk_id) {
+            Some(page) => page,
+            None => {
+                let mut page = chunk_decode::take_page(self.page_len()?);
+                self.decode_chunk_into(chunk_id, &mut page)?;
+                Arc::new(page)
+            }
+        };
 
         let evicted = self
             .cache
@@ -1297,7 +1304,7 @@ impl EwfReader {
     /// chunk is large next to the request, the page is kept for the next
     /// large request, which on a sequential scan continues in that chunk.
     pub fn read_at(&self, buf: &mut [u8], offset: u64) -> Result<usize> {
-        if buf.len() >= 1024 * 1024 {
+        if buf.len() >= bulk::BULK_READ_BYTES {
             return self.read_bulk_at(buf, offset);
         }
         let mut buf_idx = 0usize;

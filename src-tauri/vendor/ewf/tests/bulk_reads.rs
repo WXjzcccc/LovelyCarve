@@ -1,6 +1,7 @@
 //! Large reads must agree with the cached serial path, including unaligned
-//! ranges, segment boundaries, final chunks and EWF2 compression, and a
-//! sequential scan must decode each large chunk once.
+//! ranges, segment boundaries, final chunks and EWF2 compression; a
+//! sequential scan must decode each large chunk once, and small reads must
+//! not decode a large chunk again that a bulk read kept.
 use std::io::Write;
 use std::ops::Range;
 use std::path::Path;
@@ -449,6 +450,53 @@ fn bulk_reads_of_large_chunks_leave_the_chunk_lru_alone() -> Result<(), Box<dyn 
     assert_eq!(reader.read_at(&mut hot, 512)?, hot.len());
     assert!(hot[..] == media[512..512 + hot.len()]);
     assert_eq!(source.take_reads_of(&image.chunk_offsets), vec![0; chunks]);
+    Ok(())
+}
+
+#[test]
+fn small_reads_take_large_chunks_from_the_kept_pages() -> Result<(), Box<dyn std::error::Error>> {
+    let media = large_chunk_media();
+    let image = encase_image(&media, LARGE_CHUNK_SECTORS, &[2], None)?;
+    let (source, reader) = open_logged(&image)?;
+    let read_small = |offset: usize| -> Result<(), Box<dyn std::error::Error>> {
+        let mut small = [0; 4096];
+        assert_eq!(reader.read_at(&mut small, offset as u64)?, small.len());
+        assert!(
+            small[..] == media[offset..offset + small.len()],
+            "offset={offset}"
+        );
+        Ok(())
+    };
+    // A bulk read from inside chunk 0 to inside chunk 2 (stored raw) keeps
+    // both chunks' pages and decodes chunk 1 into the caller's buffer.
+    reader.read_at(&mut vec![0; 2 * LARGE_CHUNK], MIB as u64)?;
+    source.take_reads_of(&[]);
+    // Small reads take the kept pages, also outside the bytes the bulk read
+    // returned, and decode only chunk 1.
+    for offset in [
+        512,
+        MIB + 512,
+        LARGE_CHUNK + 4096,
+        2 * LARGE_CHUNK + 512,
+        2 * LARGE_CHUNK + MIB + 512,
+    ] {
+        read_small(offset)?;
+    }
+    assert_eq!(
+        source.take_reads_of(&image.chunk_offsets),
+        vec![0, 1, 0, 0, 0]
+    );
+    // The pages entered the chunk LRU, as the decodes they spared would have,
+    // so they outlast the kept pages, which the next two bulk reads take over.
+    reader.read_at(&mut vec![0; MIB], (3 * LARGE_CHUNK + MIB) as u64)?;
+    reader.read_at(&mut vec![0; MIB], (4 * LARGE_CHUNK) as u64)?;
+    assert_eq!(
+        source.take_reads_of(&image.chunk_offsets),
+        vec![0, 0, 0, 1, 1]
+    );
+    read_small(512)?;
+    read_small(2 * LARGE_CHUNK + 512)?;
+    assert_eq!(source.take_reads_of(&image.chunk_offsets), vec![0; 5]);
     Ok(())
 }
 

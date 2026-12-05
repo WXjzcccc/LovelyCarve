@@ -6,7 +6,8 @@
 //! straight into the caller's buffer. A partial first or last chunk is decoded
 //! whole: through a scratch page when the chunk is small next to the read, or
 //! else into a page the reader keeps for the next bulk read (see
-//! [`PartialChunk`]). Bulk reads never use the reader's chunk LRU.
+//! [`PartialChunk`]), where small reads find it too. Bulk reads never use the
+//! reader's chunk LRU.
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,6 +18,9 @@ use rayon::prelude::*;
 use super::{EwfError, EwfReader, Result};
 use crate::chunk_decode::{decode_stored, stored_len, with_run};
 use crate::sections::Chunk;
+
+/// Reads of at least this many bytes are bulk reads.
+pub(super) const BULK_READ_BYTES: usize = 1024 * 1024;
 
 /// Upper bound on one coalesced read of stored chunk bytes (and its buffer),
 /// unless a single chunk is larger.
@@ -86,7 +90,9 @@ enum PartialChunk {
 /// Decoded pages of large chunks that bulk reads covered only in part, most
 /// recently used first. A page holds what an earlier bulk read decoded from
 /// the source and validated; a chunk whose decode failed is never kept, so
-/// every read that covers it fails the same way.
+/// every read that covers it fails the same way. Small reads take a page from
+/// here instead of decoding the chunk again ([`EwfReader::peek_kept_page`]);
+/// bulk reads never take one from the chunk LRU.
 pub(super) struct KeptPages(Mutex<LruCache<usize, Arc<Vec<u8>>>>);
 
 impl Default for KeptPages {
@@ -280,6 +286,23 @@ impl EwfReader {
         let page = Arc::new(page);
         self.kept_pages.insert(chunk_id, Arc::clone(&page));
         Ok(page)
+    }
+
+    /// The page a bulk read kept for chunk `chunk_id`, for a small read that
+    /// would otherwise decode the chunk again. Leaves the order of the kept
+    /// pages alone, so small reads do not decide which page the next bulk read
+    /// replaces. Chunks no larger than a sixteenth of a bulk read are never
+    /// kept, and small reads of them do not look.
+    pub(super) fn peek_kept_page(&self, chunk_id: usize) -> Option<Arc<Vec<u8>>> {
+        if self.chunk_size.saturating_mul(KEEP_PARTIAL_RATIO) <= BULK_READ_BYTES as u64 {
+            return None;
+        }
+        self.kept_pages
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .peek(&chunk_id)
+            .map(Arc::clone)
     }
 
     /// End (exclusive) of the run of chunks from `start` that one read can
