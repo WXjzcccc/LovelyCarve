@@ -1,6 +1,6 @@
 # 后端探针与基准
 
-源码按职责分类；Cargo.toml 显式登记全部 54 个 example，目标名称保持稳定。
+源码按职责分类；Cargo.toml 显式登记全部 53 个 example，目标名称保持稳定。
 使用仓库根 Justfile：`just run-example <name> [args]`，编译验证使用 `just check-examples`。
 
 仅读取源字节、分区或 RAID 的探针使用 `evidence::image::DiskImage`；调用文件树、预览、索引、插件浏览或挂载的探针使用 `filesystem::evidence_session::EvidenceSession`。RAID 的成员仍为字节读者，选择或组装目标后再包装浏览会话。
