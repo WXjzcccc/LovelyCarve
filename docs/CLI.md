@@ -152,6 +152,7 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 
 - 普通命令显示命令名、后端阶段、该阶段的完成量与耗时；终端中原地刷新，管道和日志中输出普通文本，长命令每 5 秒报告一次仍在执行。阶段来自真实后端观察，未知总量不显示百分比。支持 OSC 9;4 的终端（如 Windows Terminal）在标签页或任务栏显示进度，`LOVELYCARVE_NO_OSC_PROGRESS=1` 关闭。
 - `-q` / `--quiet` 或 `LOVELYCARVE_QUIET=1` 关闭进度、横幅等非必要输出；`--json` 同样关闭进度。错误与「结果不完整」警告不受影响。
+- `text` 的文本输出只有解码后的正文：这一段之后文件还有内容时，正文后在标准错误提示 `→ 还有更多：用同样的参数和 --offset N 继续`；含无法解码、已替换为 U+FFFD 的字节时，提示用 `--encoding` 指定编码。这两条提示与列表末尾的翻页提示一样不受 `--quiet` 影响，`--events` 时不写；JSON 中对应 `nextOffset` 与 `hadErrors`。
 - `--events` 把生命周期与进度事件以 `{"event":"…","payload":…}` 行写到标准错误：`cli-command`（`command`、`commandId`、`phase`、`elapsedMs`、`stage`）、`cli-error`、`cli-warning`、任务事件，以及 `image-load-progress`、`raid-detect-progress` 等后端事件；交给后台进程的命令收到哪些事件见[案件与后台进程](#案件与后台进程)。启用后不显示人类进度行；`-q --events` 适合脚本。
 - 错误显示为带边框的块：命令行与本程序的错误为 `┌ 错误`，后端命令失败为 `┌ 后端错误`、`│ [错误代码] 说明` 与一行 `IPC <后端命令>`；设置 `DEBUG=1` 时附带详情。加 `--json` 时改为一行 `{"error":{"code":"…","message":"…","details":…,"operation":"…"}}`，不完整结果的警告为一行 `{"warning":{…}}`。
 - 只有输出是终端且不在 CI 中时才着色，`NO_COLOR` 关闭、`FORCE_COLOR` 强制。后端诊断默认过滤到 `error`，`RUST_LOG=lovelycarve_lib=debug` 等可放宽。
@@ -193,7 +194,7 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 | `tree <地址> [--depth N] [--name 文本] [--limit N]` | 递归列出目录树：深度默认 2（上限 128），`--name` 忽略大小写包含匹配，最多检查 `--limit` 个条目（默认 10000）；`truncated` 为真表示遍历提前停止 |
 | `stat <地址> [--content]` | 属性：名称、类型、大小、inode、时间、删除状态、链接目标、节点 ID 与上级地址；`--content` 加上 MIME、魔数、熵与数据运行段 |
 | `cat <地址> [--offset N] [--length N] [--member 成员] [--stream 流名]` | 原始字节；`--member` 读取 ZIP 成员，`--stream` 读取命名数据流 |
-| `text <地址> [--encoding 标签] [--offset N] [--max-bytes N]` | 识别编码并解码为 UTF-8，每段最多 2 MiB 源字节；`nextOffset` 非空时用 `--offset` 继续，段末被截断的字符留给下一段，后续段沿用文件开头识别出的编码；`--encoding gbk` 等 WHATWG 标签跳过识别 |
+| `text <地址> [--encoding 标签] [--offset N] [--max-bytes N]` | 识别编码并解码为 UTF-8，每段最多 2 MiB 源字节；`nextOffset` 非空时用 `--offset` 继续（文本输出在标准错误提示续读位置），段末被截断的字符留给下一段，后续段沿用文件开头识别出的编码；`--encoding gbk` 等 WHATWG 标签跳过识别 |
 | `strings <地址> [--encoding ascii\|utf-8\|utf-16le\|utf-16be] [--min-length N] [--offset N] [--length N] [--limit N]` | 可打印字符串及其文件内偏移 |
 | `hash <地址>… [--algo md5,sha1,sha256,sm3]` | 文件哈希，默认 MD5、SHA-1、SHA-256 |
 | `identify <地址>` | 按内容识别类型（Magika），不看扩展名 |

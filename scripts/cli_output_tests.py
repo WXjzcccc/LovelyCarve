@@ -68,6 +68,27 @@ def test_output(cli, root):
     refused = cli.run(*scope, "--json=id", "cat", dll, expected=1)
     assert refused.stdout == "" and json.loads(refused.stderr)["error"]["code"] == "usage", refused
 
+    # Text output is the decoded text alone: stderr says when more of the file
+    # follows or bytes could not be decoded, also when quiet. Under --events
+    # stderr holds events only, and JSON carries both as fields.
+    notes = root / "Notes"
+    notes.mkdir()
+    (notes / "page.txt").write_bytes(b"fixture\n")
+    (notes / "broken.txt").write_bytes(b"ab\xff\xfecd\n")
+    page = "/Notes/folder:/page.txt"
+    whole = cli.run("--image", notes, "text", page)
+    assert whole.stdout == "fixture\n" and "--offset" not in whole.stderr, whole
+    for quiet in ((), ("-q",)):
+        partial = cli.run("--image", notes, *quiet, "text", page, "--max-bytes", "4")
+        assert partial.stdout == "fixt\n" and "--offset 4" in partial.stderr, partial
+    events = cli.run("--image", notes, "--events", "text", page, "--max-bytes", "4")
+    assert events.stdout == "fixt\n" and all(json.loads(line) for line in events.stderr.splitlines()), events
+    paged = cli.run("--image", notes, "--json", "text", page, "--max-bytes", "4")
+    assert json.loads(paged.stdout)["nextOffset"] == 4 and not paged.stderr, paged
+    broken = cli.run("--image", notes, "-q", "text", "/Notes/folder:/broken.txt", "--encoding", "utf-8")
+    assert broken.stdout == "ab��cd\n", broken
+    assert "U+FFFD" in broken.stderr and "--encoding" in broken.stderr and "--offset" not in broken.stderr, broken
+
     # Failures: one JSON line with --json, a framed block for people.
     failure = cli.run("--json", "lss", expected=1)
     error = json.loads(failure.stderr)["error"]
@@ -129,5 +150,5 @@ def test_output(cli, root):
         cli.run("-C", case, "case", "close")
     # Without a case there is no volume index to search, and find says so.
     assert says(cli.run(*scope, "find", glob, expected=1).stderr, "卷索引")
-    print("CLI output tests passed: text and JSON, projection, jq, cursors, raw content as JSON, error lines, batch options, "
-          "backend parity and indexed name globs")
+    print("CLI output tests passed: text and JSON, projection, jq, cursors, raw content as JSON, text notes, error lines, "
+          "batch options, backend parity and indexed name globs")

@@ -547,6 +547,23 @@ pub fn render_strings(value: &Value) -> String {
     out
 }
 
+/// What the text output of `text` cannot carry in the text itself, written to
+/// stderr after it: that decoding replaced bytes, and that more of the file
+/// follows the page. JSON carries both as `hadErrors` and `nextOffset`.
+pub fn text_notes(value: &Value) -> Vec<String> {
+    let mut notes = Vec::new();
+    if value["hadErrors"] == Value::Bool(true) {
+        notes.push(format!(
+            "含无法按 {} 解码的字节，已替换为 U+FFFD；乱码时用 --encoding 指定编码",
+            render::cell(&value["encoding"])
+        ));
+    }
+    if let Some(next) = value["nextOffset"].as_u64() {
+        notes.push(format!("还有更多：用同样的参数和 --offset {next} 继续"));
+    }
+    notes
+}
+
 /// Digests in the BSD tagged form `sha256sum -c` and friends understand.
 pub fn render_hash(value: &Value) -> String {
     let mut out = String::new();
@@ -584,4 +601,33 @@ pub fn render_export(value: &Value) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::text_notes;
+
+    #[test]
+    fn text_notes_say_what_the_text_cannot() {
+        let complete = json!({"text": "fixture\n", "encoding": "UTF-8", "fromBom": false,
+            "hadErrors": false, "offset": 0, "nextOffset": null});
+        assert_eq!(text_notes(&complete), Vec::<String>::new());
+        let partial = json!({"text": "fixt", "encoding": "UTF-8", "fromBom": false,
+            "hadErrors": false, "offset": 0, "nextOffset": 4});
+        assert_eq!(
+            text_notes(&partial),
+            ["还有更多：用同样的参数和 --offset 4 继续"]
+        );
+        let replaced = json!({"text": "ab\u{fffd}", "encoding": "GBK", "fromBom": false,
+            "hadErrors": true, "offset": 8, "nextOffset": 11});
+        assert_eq!(
+            text_notes(&replaced),
+            [
+                "含无法按 GBK 解码的字节，已替换为 U+FFFD；乱码时用 --encoding 指定编码",
+                "还有更多：用同样的参数和 --offset 11 继续",
+            ]
+        );
+    }
 }

@@ -447,7 +447,16 @@ pub(super) fn present(
             } else {
                 let value = json.value();
                 let text = cmd::render(command, value).unwrap_or_else(|| render::generic(value));
-                output::print_text(&text)
+                let printed = output::print_text(&text);
+                // Like a page footer, a note that more of the file follows
+                // changes what the text means, so quiet keeps it; under
+                // --events stderr holds events only.
+                if printed.is_ok() && !globals.events {
+                    for note in cmd::notes(command, value) {
+                        output::note(&note, false);
+                    }
+                }
+                printed
             }
         }
         // JSON consumers get raw content as JSON too, as batch responses carry it.

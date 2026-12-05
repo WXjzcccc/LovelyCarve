@@ -614,6 +614,15 @@ pub fn render(command: &Command, value: &Value) -> Option<String> {
     }
 }
 
+/// Notes for people that a result's text form cannot carry, for stderr after
+/// it: `text` prints the decoded text alone.
+pub fn notes(command: &Command, value: &Value) -> Vec<String> {
+    match command {
+        Command::Text(_) => read::text_notes(value),
+        _ => Vec::new(),
+    }
+}
+
 /// A `--tz` value, checked where it is typed: a bad zone fails before any
 /// evidence is opened.
 fn parse_zone(text: &str) -> Result<String, String> {
