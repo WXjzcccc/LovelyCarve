@@ -1,5 +1,6 @@
 //! Validated extent plans shared by data reads and forensic provenance.
 use super::{
+    block_reader::BlockReader,
     bmbt_rec::BmbtRec,
     btree::{BmbtKey, BmdrBlock},
     checked::*,
@@ -11,7 +12,7 @@ use super::{
 use bincode_next::de::read::Reader;
 use std::{
     collections::HashSet,
-    io::{BufRead, Seek, SeekFrom},
+    io::{BufRead, Read, Seek, SeekFrom},
 };
 
 pub(crate) fn data_extents<R: BufRead + Reader + Seek>(
@@ -160,9 +161,11 @@ fn tree<R: BufRead + Reader + Seek>(
     Ok(records)
 }
 
-/// Reads exact logical bytes. Only holes and unwritten extents synthesize zeroes.
-pub(crate) fn read<R: BufRead + Reader + Seek>(
-    reader: &mut R,
+/// Reads exact logical bytes. Only holes and unwritten extents synthesize
+/// zeroes. Each piece of an extent is one positioned read, so a large request
+/// reaches the source in large reads.
+pub(crate) fn read<D: Read + Seek>(
+    reader: &mut BlockReader<D>,
     sb: &Sb,
     records: &[BmbtRec],
     file_size: i64,
@@ -197,10 +200,72 @@ pub(crate) fn read<R: BufRead + Reader + Seek>(
             .extent_offset(record.br_startblock, record.br_blockcount)?
             .checked_add(from - start)
             .ok_or(EIO)?;
-        reader.seek(SeekFrom::Start(physical)).map_err(|_| EIO)?;
         reader
-            .read_exact(&mut output[(from - offset) as usize..(to - offset) as usize])
+            .read_exact_at(
+                physical,
+                &mut output[(from - offset) as usize..(to - offset) as usize],
+            )
             .map_err(|_| EIO)?;
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+    use std::rc::Rc;
+
+    use super::super::{regression::fixture, volume::Volume};
+
+    const BLOCK: usize = 4096;
+
+    /// A source that counts the reads reaching it.
+    struct Counted {
+        bytes: Cursor<Vec<u8>>,
+        reads: Rc<Cell<usize>>,
+    }
+
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.set(self.reads.get() + 1);
+            self.bytes.read(buf)
+        }
+    }
+
+    impl Seek for Counted {
+        fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+            self.bytes.seek(position)
+        }
+    }
+
+    #[test]
+    fn each_piece_of_a_contiguous_extent_is_one_source_read() {
+        // The V4 fixture (no CRCs) with inode 17 mapped as one extent of
+        // blocks 8-10 instead of three single blocks.
+        let mut image = fixture(4);
+        let inode = 17 * 512;
+        let size = 3 * BLOCK - 7;
+        image[inode + 56..inode + 64].copy_from_slice(&(size as u64).to_be_bytes());
+        image[inode + 76..inode + 80].copy_from_slice(&1u32.to_be_bytes());
+        image[inode + 100..inode + 116].copy_from_slice(&((8u128 << 21) | 3).to_be_bytes());
+        let expected = image[8 * BLOCK..8 * BLOCK + size].to_vec();
+        let reads = Rc::new(Cell::new(0));
+        let mut volume = Volume::open(Counted {
+            bytes: Cursor::new(image),
+            reads: Rc::clone(&reads),
+        })
+        .unwrap();
+        assert_eq!(volume.read(17, 0, u32::MAX).unwrap(), expected);
+        // The extent map is kept, so these reach the source only for content.
+        let mut counted = Vec::new();
+        for (offset, length) in [(0, size), (100, 2 * BLOCK), (BLOCK + 1, BLOCK), (5, 40)] {
+            reads.set(0);
+            let bytes = volume.read(17, offset as i64, length as u32).unwrap();
+            assert_eq!(bytes, expected[offset..offset + length]);
+            counted.push(reads.get());
+        }
+        // A piece shorter than a block still reads one whole block.
+        assert_eq!(counted, [1, 1, 1, 1]);
+    }
 }

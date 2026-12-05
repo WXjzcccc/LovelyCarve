@@ -34,5 +34,20 @@ or counts that disagree with the masks. `listing.rs` (`listing_extents`) gives,
 from an inode's bytes alone, the extents that listing a directory or reading a
 symbolic link reads. The superblock keeps `sb_sectsize` and the sparse-inode
 feature for them. Browsing and reading do not depend on either.
+
+File content reaches the source in large reads: `logical::read` fills each
+extent piece with `BlockReader::read_exact_at`, which reads a piece of at least
+the buffer size (one filesystem block during data reads) with one source read
+and then holds its last block, as a refill would. Before, every block was a
+source read of 4 KiB through the host image's small-read cache, so E01 content
+never took the reader's parallel bulk decode. Metadata reads are unchanged.
+Measured on a 20 GiB Linux server disk (XFS root in LVM), streaming and hashing
+its 12 largest files (1.1 GB): source reads per MiB 240.7 -> 1.4 (1 MiB
+requests) and 0.7 (4 MiB); as an E01 with 32 KiB chunks 2.1 s -> 1.1 s (1 MiB)
+and 2.1 s -> 0.96 s (4 MiB); as RAW unchanged within noise. Every file's SHA-256
+was identical before and after, on E01 and RAW. An E01 with 16 MiB chunks relies
+on the EWF reader keeping partly read chunks between large reads (its kept
+pages): without them each 1 MiB read decoded its 16 MiB chunk again (measured
+6.7 times slower).
 Full 82-function mapping, host integration and unverified real-image/oracle limits:
 [docs/formats/XFS.md](../../../docs/formats/XFS.md).
