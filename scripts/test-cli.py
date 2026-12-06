@@ -761,6 +761,26 @@ def test_cases(cli, root):
     assert (hashed["status"], hashed["files"], hashed["hashed"], hashed["failed"], hashed["readFaults"]) == ("success", 1, 1, 0, 0), hashed
     assert rows["again"]["files"] == 0, rows["again"]
     assert rows["md5"]["total"] == 1 and len(rows["md5"]["items"][0]["md5"]) == 32, rows["md5"]
+    # File conditions keep the files find keeps for them (hello.txt is 35
+    # bytes, report.txt at most 34 with either line break); hits narrow to
+    # patterns; a search that runs through replaces the earlier search of the
+    # same query.
+    words = ("password", "/ev", "-i", "--encoding", "UTF-8")
+    rows = cli.results([
+        request("named", "grep", *words, "--name", "REPORT.*"),
+        request("small", "grep", *words, "--max-size", "34"),
+        request("large", "grep", *words, "--min-size", "35"),
+        request("kept", "search", "hits", {"$ref": "named#/searches/0/searchId"}, "--pattern", "password"),
+        request("none", "search", "hits", {"$ref": "named#/searches/0/searchId"}, "--pattern", "secret"),
+    ], *scope)
+    report = "/ev/folder:/nested/report.txt"
+    for name, total, paths in [("named", 2, {report}), ("small", 2, {report}), ("large", 1, {hello})]:
+        assert rows[name]["total"] == total and {item["path"] for item in rows[name]["items"]} == paths, rows[name]
+    assert rows["kept"]["total"] == 2 and rows["none"]["total"] == 0, (rows["kept"], rows["none"])
+    first = rows["named"]["searches"][0]["searchId"]
+    again = cli.json(*scope, "grep", *words, "--name", "REPORT.*")["searches"][0]["searchId"]
+    saved = [item["searchId"] for item in cli.json(*scope, "search", "ls")["items"]]
+    assert again in saved and first not in saved, (first, again, saved)
     # grep needs a case to keep its results in.
     assert says(cli.run("--image", evidence, "grep", "password", expected=1).stderr, "案件")
 

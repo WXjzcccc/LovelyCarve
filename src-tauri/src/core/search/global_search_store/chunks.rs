@@ -46,6 +46,7 @@ fn fields(hit: &GlobalSearchHit) -> HitFields<'_> {
         pattern_kind: &hit.pattern_kind,
         context: &hit.context_full,
         preview: (!derived).then_some(hit.context_preview.as_str()),
+        match_span: hit.match_start.zip(hit.match_chars),
     }
 }
 
@@ -325,6 +326,8 @@ pub(super) fn hit_at(
         md5: hit.md5.to_owned(),
         sha256: hit.sha256.to_owned(),
         source_kind: hit.source_kind.to_owned(),
+        match_start: hit.match_span.map(|(start, _)| start),
+        match_chars: hit.match_span.map(|(_, chars)| chars),
     })
 }
 

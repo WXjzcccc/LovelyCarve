@@ -133,6 +133,21 @@ pub struct GrepArgs {
     #[arg(help = "不搜索已删除文件")]
     #[arg(long)]
     pub no_deleted: bool,
+    /// Search only files whose name matches this case-insensitive glob, as `find` takes it.
+    #[arg(help = "只搜索文件名匹配此通配符的文件（写法同 find，忽略大小写）")]
+    #[arg(long, value_name = "通配符")]
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Search only files of at least this size, for example 4096, 64K or 10M.
+    #[arg(help = "只搜索不小于此大小的文件（如 4096、64K、10M）")]
+    #[arg(long, value_parser = super::parse_size, value_name = "大小")]
+    #[serde(default)]
+    pub min_size: Option<u64>,
+    /// Search only files of at most this size.
+    #[arg(help = "只搜索不大于此大小的文件")]
+    #[arg(long, value_parser = super::parse_size, value_name = "大小")]
+    #[serde(default)]
+    pub max_size: Option<u64>,
     /// Maximum returned hits (1–100000). All hits are saved in the case and can be paged through `search hits`.
     #[arg(
         help = "最多返回的命中条数（1–100000）；全部命中保存在案件中，可用 search hits 继续读取"
@@ -383,7 +398,13 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
             "codepages": args.encoding,
             "match_case": !args.ignore_case,
             "search_deleted": !args.no_deleted,
-            "scope": { "partitions": partitions, "tree_nodes": tree_nodes },
+            "scope": {
+                "partitions": partitions,
+                "tree_nodes": tree_nodes,
+                "name_glob": args.name,
+                "min_size": args.min_size,
+                "max_size": args.max_size,
+            },
         }))?;
         let search_id = exec.task_id("grep");
         let mut summary = global_search_start(
@@ -414,6 +435,8 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
                 search_id.clone(),
                 Some(collected),
                 Some(remaining.min(2000)),
+                None,
+                None,
                 None,
                 None,
                 None,

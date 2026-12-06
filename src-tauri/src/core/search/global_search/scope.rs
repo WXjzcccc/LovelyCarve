@@ -112,6 +112,11 @@ pub(super) fn for_each_source(
         resolve_tree_node(&indexes, node_or_path, &mut tree_scopes)?;
     }
     let tree_scoped = !options.scope.tree_nodes.is_empty();
+    // File conditions take the rows the file query keeps, per volume.
+    let file_filter = options
+        .scope
+        .has_file_conditions()
+        .then(|| options.scope.file_filter());
 
     // A scope of single files lacks nothing but the files no index has, which
     // only a tag scope can name.
@@ -145,7 +150,11 @@ pub(super) fn for_each_source(
             gaps.unreadable
                 .extend(volume_index::unreadable(index, below)?);
         }
-        let flow = volume_index::visit_files(index, tree_scope, &mut |file| {
+        let selection = match &file_filter {
+            Some(filter) => Some(volume_index::select_files(index, filter)?),
+            None => None,
+        };
+        let flow = volume_index::visit_files(index, tree_scope, selection.as_ref(), &mut |file| {
             if file.deleted && !options.search_deleted {
                 return Ok(ControlFlow::Continue(()));
             }
@@ -177,9 +186,11 @@ pub(super) fn for_each_source(
     }
 
     // Include unallocated physical space for whole-image or partition scopes. Skip it for tag and
-    // tree-node scopes.
-    let empty_space_enabled =
-        options.search_empty_space && options.scope.tags.is_empty() && !tree_scoped;
+    // tree-node scopes and under file conditions, which name files.
+    let empty_space_enabled = options.search_empty_space
+        && options.scope.tags.is_empty()
+        && !tree_scoped
+        && file_filter.is_none();
     if empty_space_enabled {
         for partition in &params.image.partitions {
             let part_key = format!("part:{}", partition.id);

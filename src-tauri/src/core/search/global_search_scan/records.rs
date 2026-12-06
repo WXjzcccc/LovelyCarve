@@ -60,16 +60,20 @@ fn build_hit_record(
         .map_or((String::new(), PatternKind::Text), |pattern| {
             (pattern.text.clone(), pattern.kind)
         });
+    let (context_start, _) = context_span(hit.absolute, hit.len);
+    let before = usize::try_from(hit.absolute - context_start).unwrap_or(usize::MAX);
     // A hex pattern's hit and a hit without an encoding show bytes.
-    let (context_preview, context_full) =
+    let (context_preview, context_full, span) =
         if hit.encoding == SearchEncoding::Raw || kind == PatternKind::Hex {
-            let (context_start, _) = context_span(hit.absolute, hit.len);
-            raw_contexts(raw, (hit.absolute - context_start) as usize)
+            raw_contexts(raw, before, hit.len)
         } else {
             let decoded = hit.encoding.decode_to_string(raw);
+            let full = context_full(&decoded, CONTEXT_FULL_CHARS, CONTEXT_FULL_LINES);
+            let span = text_span(hit.encoding, raw, before, hit.len, full.chars().count());
             (
                 collapse_newlines(&decoded, CONTEXT_PREVIEW_CHARS),
-                context_full(&decoded, CONTEXT_FULL_CHARS, CONTEXT_FULL_LINES),
+                full,
+                span,
             )
         };
     GlobalSearchHit {
@@ -94,22 +98,46 @@ fn build_hit_record(
         md5: String::new(),
         sha256: String::new(),
         source_kind: source.source_kind.to_string(),
+        match_start: span.map(|(start, _)| start),
+        match_chars: span.map(|(_, chars)| chars),
     }
 }
 
 /// The preview and full context of a hit without a text encoding, as hex
-/// pairs: the preview starts a few bytes before the hit, which begins
-/// `before` bytes into `raw`; both are cut to their character limits.
-fn raw_contexts(raw: &[u8], before: usize) -> (String, String) {
+/// pairs, and where the hit's `len` bytes lie in the full context: the hit
+/// begins `before` bytes into `raw`. The preview starts a few bytes before the
+/// hit; both are cut to their character limits.
+fn raw_contexts(raw: &[u8], before: usize, len: usize) -> (String, String, Option<(u64, u64)>) {
     // Three characters per byte (two digits and a space).
     let preview_bytes = (CONTEXT_PREVIEW_CHARS + 1) / 3;
-    let full_bytes = (CONTEXT_FULL_CHARS + 1) / 3;
+    let full_bytes = ((CONTEXT_FULL_CHARS + 1) / 3).min(raw.len());
     let preview_start = before.saturating_sub(RAW_PREVIEW_BEFORE).min(raw.len());
     let preview_end = (preview_start + preview_bytes).min(raw.len());
+    let shown = full_bytes.saturating_sub(before).min(len);
+    let span = (shown > 0).then(|| ((before * 3) as u64, (shown * 3 - 1) as u64));
     (
         hex_pairs(&raw[preview_start..preview_end]),
-        hex_pairs(&raw[..full_bytes.min(raw.len())]),
+        hex_pairs(&raw[..full_bytes]),
+        span,
     )
+}
+
+/// Where a text hit lies in its full context of `shown` characters: the
+/// characters `raw[..before]` decodes to, and those of the hit's `len` bytes,
+/// cut to what is shown. `None` when the hit starts past the shown context.
+fn text_span(
+    encoding: SearchEncoding,
+    raw: &[u8],
+    before: usize,
+    len: usize,
+    shown: usize,
+) -> Option<(u64, u64)> {
+    let before = before.min(raw.len());
+    let end = before.saturating_add(len).min(raw.len());
+    let start = encoding.decode_to_string(&raw[..before]).chars().count();
+    let chars = encoding.decode_to_string(&raw[before..end]).chars().count();
+    let chars = chars.min(shown.saturating_sub(start));
+    (chars > 0).then_some((start as u64, chars as u64))
 }
 
 /// The preview a hit's context gives: what the store derives when a hit's

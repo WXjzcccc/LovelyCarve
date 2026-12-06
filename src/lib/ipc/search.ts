@@ -26,6 +26,25 @@ export interface GlobalSearchScope {
    * Selected tree nodes. A directory selects its subtree and a file selects only that file.
    */
   tree_nodes: string[];
+  /** How the tree nodes are shown, in the same order; kept with the search record. */
+  tree_paths?: string[];
+  /**
+   * File conditions on top of any scope, meant as the file query means them: a case-insensitive
+   * glob over the whole file name (`*`, `?`, `[abc]`, `[^abc]`), extensions and a size range in
+   * bytes. With any of them, unallocated space and partition gaps are not searched.
+   */
+  name_glob?: string | null;
+  extensions?: string[];
+  min_size?: number | null;
+  max_size?: number | null;
+}
+
+/** The file conditions of a search record's scope. */
+export interface GlobalSearchFileConditions {
+  name_glob?: string;
+  extensions?: string[];
+  min_size?: number;
+  max_size?: number;
 }
 
 /** What a pattern is: text in every selected encoding, a regular expression, or hex bytes. */
@@ -71,6 +90,8 @@ export interface GlobalSearchSummary {
   elapsed_ms: number;
   files_scanned: number;
   files_total: number;
+  /** Bytes read from the sources. */
+  bytes_scanned: number;
   /** Unreadable files and directories. */
   read_errors: number;
   /** Those directories. */
@@ -105,6 +126,12 @@ export interface GlobalSearchHit {
   sha256: string;
   /** 'file' | 'unallocated' | 'diskgap'。 */
   source_kind: string;
+  /**
+   * Where the match lies in `context_full`: its first character and its length in characters
+   * (code points). Absent for hits of an earlier version or a match past the stored context.
+   */
+  match_start?: number;
+  match_chars?: number;
 }
 
 /** Task or history entry, corresponding to the backend's `GlobalSearchMeta`. */
@@ -133,8 +160,24 @@ export interface GlobalSearchHistoryEntry {
   truncated: boolean;
   /** The volumes in scope that had no complete index. */
   unindexed?: VolumeKey[];
-  /** Every pattern of the search, in order (for an earlier search, its keywords and regexes). */
+  /** Every pattern of the search, in order. */
   patterns: SearchPattern[];
+  /** Hits kept per file and in all, and whether a file keeps its first hit only. */
+  per_file_cap: number;
+  global_cap: number;
+  stop_after_first: boolean;
+  /** How the tree-node scope is shown, in the order of its nodes. */
+  tree_paths: string[];
+  file_conditions: GlobalSearchFileConditions;
+  /**
+   * Equal for searches of the same query. A search that runs through replaces the finished,
+   * unpinned searches of its key.
+   */
+  query_key: string;
+  /** Kept whatever the number of searches, and not replaced by a later run of its query. */
+  pinned: boolean;
+  /** Bytes read from the sources; 0 while running. */
+  bytes_scanned: number;
 }
 
 /**
@@ -188,6 +231,60 @@ export interface GlobalSearchHashSummary {
   read_faults: number;
 }
 
+/** A pattern as hits name it: its text and `keyword` | `regex` | `hex`. */
+export interface GlobalSearchPatternRef {
+  pattern: string;
+  pattern_kind: string;
+}
+
+/**
+ * Narrows pages and exports. Each list keeps the hits with one of its values, an empty list keeps
+ * every hit, and a hit must pass every list.
+ */
+export interface GlobalSearchHitFilter {
+  patterns?: GlobalSearchPatternRef[];
+  nodes?: NodeId[];
+  /** 'file' | 'unallocated' | 'diskgap'. */
+  source_kinds?: string[];
+  /** Encoding labels; the empty label is raw bytes. */
+  encodings?: string[];
+  /** Volume keys; the empty key is a partition gap. */
+  volumes?: string[];
+}
+
+/** What hits sort by: the file name or path (without case), the offset, or the source's hits. */
+export type GlobalSearchSortKey = 'name' | 'path' | 'offset' | 'match_count';
+
+/** Scan order without a key. Hits with equal keys stay in scan order, in either direction. */
+export interface GlobalSearchHitSort {
+  key?: GlobalSearchSortKey | null;
+  desc?: boolean;
+}
+
+/** One value and its hits. */
+export interface GlobalSearchValueFacet {
+  value: string;
+  hits: number;
+}
+
+/** A pattern, its stored hits and the files they are in. */
+export interface GlobalSearchPatternFacet {
+  pattern: string;
+  pattern_kind: string;
+  hits: number;
+  files: number;
+}
+
+/** Hit counts of a search, corresponding to the backend's `GlobalSearchFacets`. */
+export interface GlobalSearchFacets {
+  search_id: string;
+  total: number;
+  patterns: GlobalSearchPatternFacet[];
+  source_kinds: GlobalSearchValueFacet[];
+  encodings: GlobalSearchValueFacet[];
+  volumes: GlobalSearchValueFacet[];
+}
+
 /** Page of hits. `total` counts all hits under the same filters and deduplication. */
 export interface GlobalSearchPage {
   search_id: string;
@@ -203,6 +300,8 @@ export interface GlobalSearchProgress {
   files_total: number;
   hits: number;
   matched_files: number;
+  /** Bytes read so far. */
+  bytes: number;
 }
 
 /** Result of `global_search_export`, which exports hits as CSV. */
@@ -234,8 +333,8 @@ export function globalSearchCheck(args: { options: GlobalSearchOptions }): Promi
 }
 
 /**
- * Page through hits using server-side filtering, deduplication, and incremental polling. With the
- * `afterSeq` cursor, return only new hits whose `hit_seq` exceeds it.
+ * Page through hits using server-side filtering, deduplication, sorting and incremental polling.
+ * With the `afterSeq` cursor, return only new hits whose `hit_seq` exceeds it.
  */
 export function globalSearchHitsPage(args: {
   imageId: ImageId;
@@ -245,8 +344,33 @@ export function globalSearchHitsPage(args: {
   keyword?: string;
   distinct?: GlobalSearchDistinct;
   afterSeq?: number;
+  filter?: GlobalSearchHitFilter;
+  sort?: GlobalSearchHitSort;
 }): Promise<GlobalSearchPage> {
   return invokeCmd<GlobalSearchPage>('global_search_hits_page', args);
+}
+
+/**
+ * Hit counts of a search by pattern (with the files each pattern is in), source kind, encoding and
+ * volume. The search may still be running.
+ */
+export function globalSearchFacets(args: {
+  imageId: ImageId;
+  searchId: string;
+}): Promise<GlobalSearchFacets> {
+  return invokeCmd<GlobalSearchFacets>('global_search_facets', args);
+}
+
+/**
+ * Pin or unpin a search. A pinned search is kept whatever the number of searches and is not
+ * replaced by a later run of the same query. Resolves to whether the search exists.
+ */
+export function globalSearchHistoryPin(args: {
+  imageId: ImageId;
+  searchId: string;
+  pinned: boolean;
+}): Promise<boolean> {
+  return invokeCmd<boolean>('global_search_history_pin', args);
 }
 
 /** Task list, also used as history, including tasks still running. Newest first. */
@@ -265,13 +389,15 @@ export function globalSearchHistoryDelete(args: {
   return invokeCmd<boolean>('global_search_history_delete', args);
 }
 
-/** Export hits as CSV using the same filters and deduplication as the table. */
+/** Export hits as CSV using the same filters, deduplication and order as the table. */
 export function globalSearchExport(args: {
   imageId: ImageId;
   searchId: string;
   destination: string;
   keyword?: string;
   distinct?: GlobalSearchDistinct;
+  filter?: GlobalSearchHitFilter;
+  sort?: GlobalSearchHitSort;
 }): Promise<GlobalSearchExportResult> {
   return invokeCmd<GlobalSearchExportResult>('global_search_export', args);
 }

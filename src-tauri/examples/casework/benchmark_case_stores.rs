@@ -42,7 +42,9 @@ use lovelycarve_lib::core::evidence::image::{ImageFormat, ReadFaultReport};
 use lovelycarve_lib::core::filesystem::evidence_session::EvidenceSession;
 use lovelycarve_lib::core::filesystem::fs_all::FsAll;
 use lovelycarve_lib::core::search::global_search_store::{
-    self, GlobalSearchDistinct, GlobalSearchHit, GlobalSearchMeta, GlobalSearchPageQuery, HitWriter,
+    self, GlobalSearchDistinct, GlobalSearchHit, GlobalSearchHitFilter, GlobalSearchHitSort,
+    GlobalSearchMeta, GlobalSearchPageQuery, GlobalSearchPatternRef, GlobalSearchSortKey,
+    HitWriter,
 };
 use lovelycarve_lib::core::timeline::timeline_project;
 use lovelycarve_lib::core::timeline::timeline_store::{
@@ -660,6 +662,14 @@ fn bench_search(
         truncated: false,
         unindexed: Vec::new(),
         patterns: Vec::new(),
+        per_file_cap: 100,
+        global_cap: 200_000,
+        stop_after_first: false,
+        tree_paths: Vec::new(),
+        file_conditions: Default::default(),
+        query_key: String::new(),
+        pinned: false,
+        bytes_scanned: 0,
     };
     global_search_store::create_running(case_dir, &meta)?;
     let mut random = Lcg(7);
@@ -677,11 +687,9 @@ fn bench_search(
             file_path = format!("part:2:/{directory}/{name}");
             file_size = 4096 + random.below(1 << 20);
         }
-        let context = format!(
-            "{} password {}",
-            sentence(&mut random, 70),
-            sentence(&mut random, 110)
-        );
+        let before = sentence(&mut random, 70);
+        let context = format!("{before} password {}", sentence(&mut random, 110));
+        let match_start = before.chars().count() as u64 + 1;
         batch.push(GlobalSearchHit {
             hit_seq: seq + 1,
             node_id: hit_node(file),
@@ -700,6 +708,8 @@ fn bench_search(
             md5: String::new(),
             sha256: String::new(),
             source_kind: "file".to_owned(),
+            match_start: Some(match_start),
+            match_chars: Some(8),
         });
         if batch.len() == 500 {
             writer.append(&batch)?;
@@ -734,6 +744,8 @@ fn bench_search(
         keyword: keyword.map(str::to_owned),
         distinct,
         after_seq,
+        filter: Default::default(),
+        sort: Default::default(),
     };
     let mut reads = serde_json::Map::new();
     let cases = [
@@ -766,6 +778,29 @@ fn bench_search(
             "page_distinct_sha256",
             query(0, None, GlobalSearchDistinct::Sha256, None),
         ),
+        (
+            "page_sorted_name",
+            GlobalSearchPageQuery {
+                sort: GlobalSearchHitSort {
+                    key: Some(GlobalSearchSortKey::Name),
+                    desc: false,
+                },
+                ..query(rows as u64 / 2, None, GlobalSearchDistinct::None, None)
+            },
+        ),
+        (
+            "page_filter_pattern",
+            GlobalSearchPageQuery {
+                filter: GlobalSearchHitFilter {
+                    patterns: vec![GlobalSearchPatternRef {
+                        pattern: "password".to_owned(),
+                        pattern_kind: "keyword".to_owned(),
+                    }],
+                    ..GlobalSearchHitFilter::default()
+                },
+                ..query(rows as u64 / 2, None, GlobalSearchDistinct::None, None)
+            },
+        ),
     ];
     for (name, page_query) in cases {
         let (timing, page) = time(repeat, || {
@@ -792,6 +827,13 @@ fn bench_search(
     reads.insert(
         "export_all".to_owned(),
         json!({"timing": timing, "result": exported}),
+    );
+    let (timing, facets) = time(repeat, || {
+        global_search_store::facets(case_dir, SCRATCH_EVIDENCE, search_id)
+    })?;
+    reads.insert(
+        "facets".to_owned(),
+        json!({"timing": timing, "result": {"total": facets.total, "patterns": facets.patterns.len()}}),
     );
 
     // An MD5 of every hit file, as the MD5 pass of hash deduplication stores them: pages read them

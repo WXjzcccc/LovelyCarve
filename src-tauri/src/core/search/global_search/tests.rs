@@ -361,7 +361,7 @@ fn search_while_the_ledger_is_written_neither_waits_nor_loses_hits() {
         patterns: &patterns_of(&options),
         matchers: &matchers,
         cancel_flag: &cancel,
-        on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+        on_progress: &|_: &ScanProgress| {},
         tuning: ScanTuning::default(),
     };
 
@@ -464,7 +464,7 @@ fn tree_scope_resolves_on_the_volume_that_holds_the_node() {
             patterns: &patterns_of(&options),
             matchers: &matchers,
             cancel_flag: &cancel,
-            on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+            on_progress: &|_: &ScanProgress| {},
             tuning: ScanTuning::default(),
         };
         resolve_sources(&params).map(|(sources, files_total)| {
@@ -559,7 +559,7 @@ fn a_logical_volume_is_scanned_once_through_its_partition_index() {
             patterns: &patterns_of(&options),
             matchers: &matchers,
             cancel_flag: &cancel,
-            on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+            on_progress: &|_: &ScanProgress| {},
             tuning: ScanTuning::default(),
         };
         let (sources, files_total) = resolve_sources(&params).expect("resolve sources");
@@ -633,7 +633,7 @@ fn a_search_counts_the_directories_the_index_lacks() {
             patterns: &patterns_of(&options),
             matchers: &matchers,
             cancel_flag: &CancellationToken::new(),
-            on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+            on_progress: &|_: &ScanProgress| {},
             tuning: ScanTuning::default(),
         })
         .expect("search")
@@ -684,6 +684,7 @@ fn a_search_names_the_volumes_in_scope_without_a_complete_index() {
             partitions: texts(partitions),
             tags: texts(tags),
             tree_nodes: texts(tree_nodes),
+            ..GlobalSearchScope::default()
         });
         let matchers = matchers_for(&options);
         let params = GlobalSearchParams {
@@ -695,7 +696,7 @@ fn a_search_names_the_volumes_in_scope_without_a_complete_index() {
             patterns: &patterns_of(&options),
             matchers: &matchers,
             cancel_flag: &CancellationToken::new(),
-            on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+            on_progress: &|_: &ScanProgress| {},
             tuning: ScanTuning::default(),
         };
         let gaps = for_each_source(&params, &mut |_| true).expect("resolve");

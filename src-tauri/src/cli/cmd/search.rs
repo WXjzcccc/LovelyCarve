@@ -101,6 +101,11 @@ pub struct SearchHits {
     #[arg(help = "按文件、MD5 或 SHA-256 去重")]
     #[arg(long, value_enum)]
     pub distinct: Option<Distinct>,
+    /// Show the hits of these patterns only, as the search lists them; repeatable.
+    #[arg(help = "只看这些模式的命中（与搜索记录中的写法相同），可重复")]
+    #[arg(long, value_name = "模式")]
+    #[serde(default)]
+    pub pattern: Vec<String>,
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +131,34 @@ pub struct SearchExport {
     #[arg(help = "按文件、MD5 或 SHA-256 去重")]
     #[arg(long, value_enum)]
     pub distinct: Option<Distinct>,
+    /// Export the hits of these patterns only; repeatable.
+    #[arg(help = "只导出这些模式的命中，可重复")]
+    #[arg(long, value_name = "模式")]
+    #[serde(default)]
+    pub pattern: Vec<String>,
+}
+
+/// A hit filter that keeps the hits of `patterns`, whatever their kind.
+fn pattern_filter(
+    patterns: &[String],
+) -> Option<crate::core::search::global_search_store::GlobalSearchHitFilter> {
+    use crate::core::search::global_search_store::{GlobalSearchHitFilter, GlobalSearchPatternRef};
+    if patterns.is_empty() {
+        return None;
+    }
+    let patterns = patterns
+        .iter()
+        .flat_map(|pattern| {
+            ["keyword", "regex", "hex"].map(|kind| GlobalSearchPatternRef {
+                pattern: pattern.clone(),
+                pattern_kind: kind.to_owned(),
+            })
+        })
+        .collect();
+    Some(GlobalSearchHitFilter {
+        patterns,
+        ..GlobalSearchHitFilter::default()
+    })
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -188,8 +221,15 @@ pub async fn run(exec: &Exec, args: SearchArgs) -> Result<Output, CliError> {
                         unindexed: std::mem::take(&mut meta.unindexed),
                         ..IndexGaps::default()
                     };
+                    let patterns: Vec<&str> = meta
+                        .patterns
+                        .iter()
+                        .map(|pattern| pattern.display())
+                        .collect();
+                    let pattern_text = patterns.join("  ");
                     let mut value = serde_json::to_value(crate::cli::wire::Camel(meta))?;
                     value["evidence"] = json!(evidence.alias);
+                    value["patternText"] = json!(pattern_text);
                     let mut missing = Unreadable::default();
                     missing.add_gaps(&evidence.alias, &gaps);
                     missing.insert_into(&mut value);
@@ -209,6 +249,8 @@ pub async fn run(exec: &Exec, args: SearchArgs) -> Result<Output, CliError> {
                 hits.keyword,
                 hits.distinct.map(|distinct| distinct.as_str().to_owned()),
                 None,
+                pattern_filter(&hits.pattern),
+                None,
             )
             .await
             .map_err(operation("global_search_hits_page"))?;
@@ -223,6 +265,7 @@ pub async fn run(exec: &Exec, args: SearchArgs) -> Result<Output, CliError> {
                     "length": hit.match_len,
                     "encoding": hit.encoding,
                     "pattern": hit.pattern,
+                    "kind": hit.pattern_kind,
                     "context": hit.context_preview,
                     "matchCount": hit.match_count,
                     "sourceKind": hit.source_kind,
@@ -255,6 +298,8 @@ pub async fn run(exec: &Exec, args: SearchArgs) -> Result<Output, CliError> {
                     export.output.text(),
                     export.keyword,
                     export.distinct.map(|distinct| distinct.as_str().to_owned()),
+                    pattern_filter(&export.pattern),
+                    None,
                 )
                 .await
                 .map_err(operation("global_search_export"))?,
@@ -304,8 +349,7 @@ pub fn render(args: &SearchArgs, value: &Value) -> Option<String> {
                 ("搜索ID", "searchId"),
                 ("检材", "evidence"),
                 ("状态", "status"),
-                ("关键词", "keywords"),
-                ("正则", "regexes"),
+                ("模式", "patternText"),
                 ("命中", "totalMatches"),
             ],
         )),

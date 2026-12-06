@@ -45,7 +45,9 @@ pub use lookup::{
     node_row_by_path, subtree_has_file, subtree_has_files,
 };
 pub use reader::{meta, open, verify, IndexReader};
-pub use scan::{node_with_parent, row_count, visit_files, visit_nodes, visit_rows};
+pub use scan::{
+    node_with_parent, row_count, select_files, visit_files, visit_nodes, visit_rows, FileSelection,
+};
 pub(crate) use types::parent_key;
 pub use types::{
     ChildCounts, FileFilter, FileHit, FileScope, FlatExtCounts, FlatIndexPage, FlatPageQuery,

@@ -34,6 +34,8 @@ pub struct ChunkBuilder {
     contexts: StringsBuilder,
     previews: SparseBuilder,
     explicit_previews: Vec<u32>,
+    match_starts: Vec<u64>,
+    match_chars: Vec<u64>,
 }
 
 impl ChunkBuilder {
@@ -129,6 +131,10 @@ impl ChunkBuilder {
         self.encoding_of.push(encoding);
         self.pattern_of.push(pattern);
         self.contexts.push(hit.context.as_bytes());
+        // A span of no characters stands for no span.
+        let (start, chars) = hit.match_span.unwrap_or((0, 0));
+        self.match_starts.push(if chars == 0 { 0 } else { start });
+        self.match_chars.push(chars);
         if let Some(preview) = hit.preview {
             // An explicit empty preview is kept apart from "derive it".
             if preview.is_empty() {
@@ -170,6 +176,8 @@ impl ChunkBuilder {
                 EMPTY_PREVIEWS,
                 self.explicit_previews.iter().map(|&row| u64::from(row)),
             ),
+            uint_section(section::MATCH_START, self.match_starts.iter().copied()),
+            uint_section(section::MATCH_CHARS, self.match_chars.iter().copied()),
         ];
         for (column, (offsets, bytes)) in
             self.source_strings.into_iter().zip(section::SOURCE_STRINGS)
@@ -206,7 +214,7 @@ impl ChunkBuilder {
 /// A laid-out chunk, not yet written anywhere.
 pub struct BuiltChunk {
     rows: u64,
-    sections: Vec<Section>,
+    pub(crate) sections: Vec<Section>,
 }
 
 impl BuiltChunk {

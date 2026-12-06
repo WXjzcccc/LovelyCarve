@@ -220,12 +220,13 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
         }
         drop(tx);
         let report_progress = |total_matches: u64, matched_file_count: u64| {
-            (params.on_progress)(
-                pool.files_done.load(Ordering::Relaxed),
-                pool.files_total.load(Ordering::Relaxed),
-                total_matches,
-                matched_file_count,
-            );
+            (params.on_progress)(&ScanProgress {
+                files_done: pool.files_done.load(Ordering::Relaxed),
+                files_total: pool.files_total.load(Ordering::Relaxed),
+                hits: total_matches,
+                matched_files: matched_file_count,
+                bytes: pool.stats.bytes.load(Ordering::Relaxed),
+            });
         };
         loop {
             let flush_due = match rx.recv_timeout(FLUSH_THROTTLE) {
@@ -344,6 +345,7 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
         elapsed_ms: started.elapsed().as_millis() as u64,
         files_scanned,
         files_total,
+        bytes_scanned: pool.stats.bytes.load(Ordering::Relaxed),
         read_errors,
         unreadable: gaps.unreadable,
         unindexed: gaps.unindexed,

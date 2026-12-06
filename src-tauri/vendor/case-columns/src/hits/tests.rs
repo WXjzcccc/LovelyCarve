@@ -24,6 +24,7 @@ fn hit(seq: u64, node: &str, preview: Option<&'static str>) -> HitFields<'static
         pattern_kind: "keyword",
         context: "line one\nline two password",
         preview,
+        match_span: Some((18, 8)),
     }
 }
 
@@ -100,4 +101,42 @@ fn a_scan_covers_every_row_in_order() {
     let contexts: Vec<String> = parts.concat();
     let expected: Vec<String> = (30..400).map(|seq| format!("context {seq}")).collect();
     assert_eq!(contexts, expected);
+}
+
+#[test]
+fn match_positions_round_trip_and_older_chunks_have_none() {
+    let mut builder = ChunkBuilder::new(Vec::new());
+    builder.push(&hit(0, "n-1", None)).unwrap();
+    builder
+        .push(&HitFields {
+            match_span: None,
+            ..hit(1, "n-1", None)
+        })
+        .unwrap();
+    builder
+        .push(&HitFields {
+            match_span: Some((5, 0)),
+            ..hit(2, "n-1", None)
+        })
+        .unwrap();
+    let built = builder.finish().unwrap();
+    let chunk = Chunk::from_bytes(built.to_bytes().unwrap()).unwrap();
+    chunk.verify().unwrap();
+    let spans: Vec<Option<(u64, u64)>> = (0..3).map(|row| chunk.view().match_span(row)).collect();
+    // A span of no characters is no span.
+    assert_eq!(spans, vec![Some((18, 8)), None, None]);
+    assert_eq!(chunk.hit(0).unwrap().match_span, Some((18, 8)));
+
+    // A chunk written before positions were kept: the same sections without
+    // the two position columns.
+    let older: Vec<crate::file::Section> = built
+        .sections
+        .into_iter()
+        .filter(|found| ![section::MATCH_START, section::MATCH_CHARS].contains(&found.id))
+        .collect();
+    let bytes = crate::file::to_bytes(&KIND, 3, &older).unwrap();
+    let chunk = Chunk::from_bytes(bytes).unwrap();
+    chunk.verify().unwrap();
+    assert_eq!(chunk.view().match_span(0), None);
+    assert_eq!(chunk.hit(0).unwrap().context, "line one\nline two password");
 }

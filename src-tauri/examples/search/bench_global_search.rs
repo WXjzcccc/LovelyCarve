@@ -299,7 +299,7 @@ fn explain_sources(volumes: &[IndexedVolume]) -> anyhow::Result<()> {
         let mut rows = 0usize;
         let mut first: Vec<(String, String)> = Vec::new();
         // The visitor never breaks, so every file is seen.
-        let _complete = volume_index::visit_files(&index, None, &mut |file| {
+        let _complete = volume_index::visit_files(&index, None, None, &mut |file| {
             if first.len() < 8 {
                 first.push((file.nid.to_string(), file.path.to_string()));
             }
@@ -387,7 +387,7 @@ fn verify_ranged_reads(
     for volume in volumes {
         let index = volume_index::open(&volume.index)?;
         // The visitor never breaks, so every file is seen.
-        let _complete = volume_index::visit_files(&index, None, &mut |file| {
+        let _complete = volume_index::visit_files(&index, None, None, &mut |file| {
             if file.size > 0 {
                 files.push((file.nid.to_string(), file.path.to_string(), file.size));
             }
@@ -465,6 +465,8 @@ fn check_contexts(
                 keyword: None,
                 distinct: GlobalSearchDistinct::None,
                 after_seq,
+                filter: Default::default(),
+                sort: Default::default(),
             },
         )?;
         let Some(last) = page.items.last() else {
@@ -544,6 +546,8 @@ fn result_digest(case_dir: &Path, search_id: &str) -> anyhow::Result<()> {
                 keyword: None,
                 distinct: GlobalSearchDistinct::None,
                 after_seq,
+                filter: Default::default(),
+                sort: Default::default(),
             },
         )?;
         let Some(last) = page.items.last() else {
@@ -613,7 +617,7 @@ fn main() -> anyhow::Result<()> {
         scope: GlobalSearchScope {
             partitions: args.partitions.clone(),
             tags: Vec::new(),
-            tree_nodes: Vec::new(),
+            ..GlobalSearchScope::default()
         },
         per_file_cap: args.per_file_cap,
         stop_after_first: args.stop_after_first,
@@ -639,15 +643,20 @@ fn main() -> anyhow::Result<()> {
         let cancel = CancellationToken::new();
         let started = Instant::now();
         let last_report = Mutex::new(Instant::now());
-        let on_progress = |done: u64, total: u64, hits: u64, matched: u64| {
+        let on_progress = |progress: &global_search::ScanProgress| {
             let Ok(mut last) = last_report.lock() else {
                 return;
             };
             if last.elapsed().as_secs_f64() >= 5.0 {
                 *last = Instant::now();
                 eprintln!(
-                    "  .. {:>6.1}s {done}/{total} files, {hits} hits in {matched} files",
-                    started.elapsed().as_secs_f64()
+                    "  .. {:>6.1}s {}/{} files, {} hits in {} files, {} MiB",
+                    started.elapsed().as_secs_f64(),
+                    progress.files_done,
+                    progress.files_total,
+                    progress.hits,
+                    progress.matched_files,
+                    progress.bytes >> 20
                 );
             }
         };
@@ -669,7 +678,7 @@ fn main() -> anyhow::Result<()> {
         let summary = global_search::run_global_search(&params)?;
         let elapsed = started.elapsed();
         println!(
-            "run {run}: {:.2}s status={} files={}/{} matched_files={} matches={} records={} read_errors={} truncated={}",
+            "run {run}: {:.2}s status={} files={}/{} matched_files={} matches={} records={} read_errors={} truncated={} read={} MiB",
             elapsed.as_secs_f64(),
             summary.status,
             summary.files_scanned,
@@ -678,7 +687,8 @@ fn main() -> anyhow::Result<()> {
             summary.total_matches,
             summary.record_count,
             summary.read_errors,
-            summary.truncated
+            summary.truncated,
+            summary.bytes_scanned >> 20
         );
         if args.check_context {
             check_contexts(&image, &case_dir, &search_id)?;

@@ -5,9 +5,10 @@
 //! name, size, kind and digests — is stored once per distinct file (a
 //! source) and each hit names its source. Encodings and patterns are
 //! dictionaries. Per hit remain the sequence number, the offset, the match
-//! length and count, and the context text, which is kept in compressed
-//! blocks; the context preview is stored only where the caller could not
-//! derive it from the context.
+//! length and count, where the match lies in the context, and the context
+//! text, which is kept in compressed blocks; the context preview is stored
+//! only where the caller could not derive it from the context. Chunks written
+//! before the match position existed read without one.
 
 mod builder;
 mod reader;
@@ -66,6 +67,11 @@ pub(crate) mod section {
         offsets: 35,
         bytes: 36,
     };
+    /// Where the match lies in the context, per row: its first character and
+    /// its length in characters, `0` where it is not known. Chunks written
+    /// before these sections read without positions.
+    pub const MATCH_START: u32 = 38;
+    pub const MATCH_CHARS: u32 = 39;
 }
 
 /// The fields of one hit handed to [`ChunkBuilder::push`].
@@ -89,6 +95,9 @@ pub struct HitFields<'a> {
     pub context: &'a str,
     /// `None` when the preview is what the reader derives from `context`.
     pub preview: Option<&'a str>,
+    /// The match in `context`: its first character and its length in
+    /// characters; `None` when not known.
+    pub match_span: Option<(u64, u64)>,
 }
 
 /// One text field of a source, for [`Chunk::source_text`].
@@ -129,6 +138,7 @@ pub struct Hit {
     pub pattern_kind: String,
     pub context: String,
     pub preview: Option<String>,
+    pub match_span: Option<(u64, u64)>,
 }
 
 /// Rows whose preview is explicitly empty (a sparse column does not store

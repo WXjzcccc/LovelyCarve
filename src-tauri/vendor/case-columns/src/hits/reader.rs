@@ -35,6 +35,8 @@ pub struct HitView<'a> {
     context: Packed<'a>,
     preview: Sparse<'a>,
     empty_previews: Uints<'a>,
+    match_start: Uints<'a>,
+    match_chars: Uints<'a>,
 }
 
 fn missing(row: u32) -> ColumnError {
@@ -95,6 +97,35 @@ impl<'a> HitView<'a> {
         self.pattern_texts.len() as u32
     }
 
+    /// The source offset of the hit at `row`.
+    pub fn file_offset(&self, row: u32) -> Result<u64, ColumnError> {
+        self.offset.get(row as usize).ok_or_else(|| missing(row))
+    }
+
+    /// The match count of the source of the hit at `row`.
+    pub fn match_count(&self, row: u32) -> Result<u64, ColumnError> {
+        self.match_count
+            .get(row as usize)
+            .ok_or_else(|| missing(row))
+    }
+
+    /// The encoding id of `row`.
+    pub fn encoding_of(&self, row: u32) -> Result<u32, ColumnError> {
+        self.encoding
+            .get_u32(row as usize)
+            .ok_or_else(|| missing(row))
+    }
+
+    /// How many encodings the chunk names.
+    pub fn encoding_count(&self) -> u32 {
+        self.encodings.len() as u32
+    }
+
+    /// The encoding of encoding id `encoding`.
+    pub fn encoding(&self, encoding: u32) -> Result<&'a str, ColumnError> {
+        self.encodings.get(encoding as usize, "encoding")
+    }
+
     /// The pattern and pattern kind of pattern id `pattern`.
     pub fn pattern(&self, pattern: u32) -> Result<(&'a str, &'a str), ColumnError> {
         Ok((
@@ -125,6 +156,17 @@ impl<'a> HitView<'a> {
             || self.reader(),
             |reader, rows| scan(reader, rows.start as u32..rows.end as u32),
         )
+    }
+
+    /// Where the match of `row` lies in its context: its first character and
+    /// its length in characters. `None` when not known, as in chunks written
+    /// before positions were kept.
+    pub fn match_span(&self, row: u32) -> Option<(u64, u64)> {
+        let chars = self
+            .match_chars
+            .get(row as usize)
+            .filter(|chars| *chars > 0)?;
+        Some((self.match_start.get(row as usize)?, chars))
     }
 
     /// The preview stored for `row`; `None` when it is to be derived from
@@ -186,6 +228,7 @@ impl HitReader<'_> {
             pattern_kind: view.pattern_kinds.get(pattern, "pattern kind")?,
             context: self.contexts.text(index, "hit context")?,
             preview: view.preview(row)?,
+            match_span: view.match_span(row),
         })
     }
 }
@@ -220,6 +263,15 @@ impl Chunk {
         ];
         if per_row.iter().any(|len| *len != rows) {
             return Err(ColumnError::corrupt("a hit column does not cover the rows"));
+        }
+        // Match positions are absent from chunks written before them.
+        if [view.match_start.len(), view.match_chars.len()]
+            .iter()
+            .any(|len| *len != 0 && *len != rows)
+        {
+            return Err(ColumnError::corrupt(
+                "the match positions do not cover the rows",
+            ));
         }
         let sources = view.source_size.len();
         if view
@@ -256,6 +308,8 @@ impl Chunk {
             context: Packed::of(file, section::CONTEXT),
             preview: Sparse::of(file, section::PREVIEW),
             empty_previews: Uints::of(file.section(EMPTY_PREVIEWS)),
+            match_start: Uints::of(file.section(section::MATCH_START)),
+            match_chars: Uints::of(file.section(section::MATCH_CHARS)),
         }
     }
 
@@ -371,6 +425,7 @@ impl Chunk {
             pattern_kind: fields.pattern_kind.to_owned(),
             context: fields.context.to_owned(),
             preview: fields.preview.map(str::to_owned),
+            match_span: fields.match_span,
         })
     }
 

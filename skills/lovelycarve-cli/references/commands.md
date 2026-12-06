@@ -131,7 +131,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
 - `find <通配符> [--under <路径>] [--type <file|dir|symlink>] [--deleted] [--no-deleted] [--min-size <大小>] [--max-size <大小>] [--limit <limit>] [--offset <offset>]`
   按文件名查找（卷索引）
   (exit 2 when set: unindexed, unreadableDirCount, unreadableDirs.path)
-- `grep <模式> [路径] [-i|--ignore-case] [-E|--regex] [-X|--hex] [--encoding <编码>…] [--no-deleted] [--limit <limit>]`
+- `grep <模式> [路径] [-i|--ignore-case] [-E|--regex] [-X|--hex] [--encoding <编码>…] [--no-deleted] [--name <通配符>] [--min-size <大小>] [--max-size <大小>] [--limit <limit>]`
   在文件内容中搜索关键词、正则或十六进制字节
   (exit 2 when set: summary.readErrors, summary.truncated, unindexed, unreadableDirs.path)
 - `journal <路径> [--limit <limit>] [--cursor <游标>]`
@@ -156,9 +156,9 @@ Each entry is a command's synopsis and its description. Positional arguments com
 
 - `search ls [--evidence <别名>] [--limit <limit>]`
   列出案件中保存的搜索（默认）
-- `search hits <搜索ID> [--evidence <别名>] [--offset <offset>] [--limit <limit>] [--keyword <文本>] [--distinct <file|md5|sha256>]`
+- `search hits <搜索ID> [--evidence <别名>] [--offset <offset>] [--limit <limit>] [--keyword <文本>] [--distinct <file|md5|sha256>] [--pattern <模式>…]`
   分页读取一次搜索的命中
-- `search export <搜索ID> -o|--output <文件> [--evidence <别名>] [--keyword <文本>] [--distinct <file|md5|sha256>]`
+- `search export <搜索ID> -o|--output <文件> [--evidence <别名>] [--keyword <文本>] [--distinct <file|md5|sha256>] [--pattern <模式>…]`
   把命中导出为 CSV
 - `search hash <搜索ID> [--evidence <别名>]`
   计算命中文件的 MD5，供 --distinct md5 去重

@@ -8,7 +8,7 @@ use volume_index::{EntryKind, IndexError, Scope, TimeField, VolumeIndex};
 
 use super::lookup::directory_row;
 use super::node_at;
-use super::types::{FileScope, IndexedFile, IndexedNode, IndexedRow};
+use super::types::{FileFilter, FileScope, IndexedFile, IndexedNode, IndexedRow};
 use crate::core::catalog::flat_query::UNALLOCATED_SPAN_ID_PREFIXES;
 use crate::core::filesystem::tree::fs_tree::FsNode;
 
@@ -144,17 +144,43 @@ fn parts_of(index: &VolumeIndex, scope: &FileScope) -> anyhow::Result<Vec<Part>>
     Ok(parts)
 }
 
+/// The rows of an index a [`FileFilter`] keeps, ascending: what the generic
+/// file query (`find`) lists for it, for [`visit_files`] to take only those.
+pub struct FileSelection {
+    rows: Vec<u32>,
+}
+
+impl FileSelection {
+    fn keeps(&self, row: u32) -> bool {
+        self.rows.binary_search(&row).is_ok()
+    }
+}
+
+/// The rows of `index` that `filter` keeps, by the column tests of the file
+/// query.
+pub fn select_files(index: &VolumeIndex, filter: &FileFilter) -> anyhow::Result<FileSelection> {
+    let rows = match super::filters::from_file_filter(&filter.clone().normalized()) {
+        Some(tests) => index.select(Scope::Volume, &tests)?,
+        None => Vec::new(),
+    };
+    Ok(FileSelection { rows })
+}
+
 /// Hands the files of the index to `visit`, in row order, until it breaks:
-/// all of them, or with a `scope` the ones it names. Directories, links and
-/// the rows that stand for unallocated space are left out; a search reads
-/// that space through the partition.
+/// all of them, or with a `scope` the ones it names, and with a `selection`
+/// only the rows it keeps. Directories, links and the rows that stand for
+/// unallocated space are left out; a search reads that space through the
+/// partition.
 pub fn visit_files(
     index: &VolumeIndex,
     scope: Option<&FileScope>,
+    selection: Option<&FileSelection>,
     visit: &mut dyn FnMut(IndexedFile<'_>) -> anyhow::Result<ControlFlow<()>>,
 ) -> anyhow::Result<ControlFlow<()>> {
     let mut offer = |row: u32, path: &str| -> Result<(), Halt> {
-        if index.kind(row)? != EntryKind::File {
+        if index.kind(row)? != EntryKind::File
+            || selection.is_some_and(|selection| !selection.keeps(row))
+        {
             return Ok(());
         }
         let nid = index.nid(row)?;

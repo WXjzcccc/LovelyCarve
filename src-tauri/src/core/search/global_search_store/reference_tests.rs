@@ -1,11 +1,13 @@
 //! Chunks answer as the former hit table did.
 //!
 //! Generated hits go into an in-memory table of the former schema (with its
-//! lowercase copies) and, through [`HitWriter`], into several chunks; digest
-//! batches update both. Random page queries then run as the former SQL (kept
-//! here as the reference) and through [`page`] and [`export_rows`], and the
-//! files still without an MD5 are listed both ways, before and after
-//! [`finish`] merges the chunks; the answers must be equal.
+//! lowercase copies and the match position) and, through [`HitWriter`], into
+//! several chunks; digest batches update both. Random page queries (filters,
+//! keyword, deduplication, sort, cursor and window) then run as the reference
+//! SQL kept here and through [`page`] and [`export_rows`], the facets as SQL
+//! groups and through [`facets`], and the files still without an MD5 are
+//! listed both ways, before and after [`finish`] merges the chunks; the
+//! answers must be equal.
 
 use super::test_support::sample_meta;
 use super::*;
@@ -51,10 +53,18 @@ fn hit(random: &mut Lcg, seq: u64) -> GlobalSearchHit {
         0 => "custom preview PASSWORD".to_string(),
         _ => crate::core::search::global_search_scan::preview_of(&context),
     };
+    let span = match random.below(4) {
+        0 => None,
+        _ => Some((random.below(60), 1 + random.below(20))),
+    };
     GlobalSearchHit {
         hit_seq: seq,
         node_id: format!("ntfs:part:2:{node}"),
-        volume_key: "part:2".to_string(),
+        volume_key: match node % 4 {
+            3 => "part:1",
+            _ => "part:2",
+        }
+        .to_string(),
         file_path: format!(
             "part:2:/{}/File{node}.TXT",
             random.pick(&["Windows", "Users/Ålice", "tmp"])
@@ -63,16 +73,20 @@ fn hit(random: &mut Lcg, seq: u64) -> GlobalSearchHit {
         file_size: 4096 + node,
         file_offset: seq * 7,
         match_len: 8,
-        encoding: random.pick(&["UTF-8", "GBK", "UTF-16LE"]).to_string(),
-        pattern: random.pick(&["password", "Secret", "密码"]).to_string(),
-        pattern_kind: random.pick(&["keyword", "regex"]).to_string(),
-        match_count: 3,
+        encoding: random.pick(&["UTF-8", "GBK", "UTF-16LE", ""]).to_string(),
+        pattern: random
+            .pick(&["password", "Secret", "密码", "50 4B"])
+            .to_string(),
+        pattern_kind: random.pick(&["keyword", "regex", "hex"]).to_string(),
+        match_count: 1 + node % 5,
         context_preview: preview,
         context_full: context,
         // One file's hits were written with an MD5, and one source is a region.
         md5: if node == 6 { "w6" } else { "" }.to_string(),
         sha256: String::new(),
         source_kind: if node == 10 { "unallocated" } else { "file" }.to_string(),
+        match_start: span.map(|(start, _)| start),
+        match_chars: span.map(|(_, chars)| chars),
     }
 }
 
@@ -96,13 +110,14 @@ fn reference_table(
             context_preview TEXT NOT NULL DEFAULT '', context_full TEXT NOT NULL DEFAULT '',
             context_low TEXT NOT NULL DEFAULT '', md5 TEXT NOT NULL DEFAULT '',
             sha256 TEXT NOT NULL DEFAULT '', source_kind TEXT NOT NULL DEFAULT 'file',
+            match_start INTEGER, match_chars INTEGER,
             PRIMARY KEY (search_id, hit_seq)
         );",
     )
     .expect("schema");
     for hit in hits {
         conn.execute(
-            "INSERT INTO global_search_hits VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+            "INSERT INTO global_search_hits VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
             rusqlite::params![
                 search_id,
                 hit.hit_seq as i64,
@@ -126,6 +141,8 @@ fn reference_table(
                 hit.md5,
                 hit.sha256,
                 hit.source_kind,
+                hit.match_start.map(|start| start as i64),
+                hit.match_chars.map(|chars| chars as i64),
             ],
         )
         .expect("insert");
@@ -161,7 +178,7 @@ fn sql_unhashed(conn: &Connection, search_id: &str) -> Vec<String> {
 
 const HIT_COLUMNS: &str = "hit_seq, node_id, volume_key, file_path, file_name, file_size,
        file_offset, match_len, encoding, pattern, pattern_kind, match_count,
-       context_preview, context_full, md5, sha256, source_kind";
+       context_preview, context_full, md5, sha256, source_kind, match_start, match_chars";
 
 fn sql_page(conn: &Connection, query: &GlobalSearchPageQuery) -> (u64, Vec<GlobalSearchHit>) {
     let mut clause = String::from("search_id = ?1");
@@ -188,6 +205,48 @@ fn sql_page(conn: &Connection, query: &GlobalSearchPageQuery) -> (u64, Vec<Globa
             .replace('_', "\\_");
         binds.push(Box::new(format!("%{escaped}%")));
     }
+    let list = |clause: &mut String,
+                binds: &mut Vec<Box<dyn rusqlite::ToSql>>,
+                column: &str,
+                values: &[String]| {
+        if values.is_empty() {
+            return;
+        }
+        let marks: Vec<String> = values
+            .iter()
+            .map(|value| {
+                binds.push(Box::new(value.clone()));
+                format!("?{}", binds.len())
+            })
+            .collect();
+        clause.push_str(&format!(" AND {column} IN ({})", marks.join(",")));
+    };
+    list(&mut clause, &mut binds, "node_id", &query.filter.nodes);
+    list(
+        &mut clause,
+        &mut binds,
+        "source_kind",
+        &query.filter.source_kinds,
+    );
+    list(&mut clause, &mut binds, "encoding", &query.filter.encodings);
+    list(&mut clause, &mut binds, "volume_key", &query.filter.volumes);
+    if !query.filter.patterns.is_empty() {
+        let pairs: Vec<String> = query
+            .filter
+            .patterns
+            .iter()
+            .map(|wanted| {
+                binds.push(Box::new(wanted.pattern.clone()));
+                binds.push(Box::new(wanted.pattern_kind.clone()));
+                format!(
+                    "(pattern = ?{} AND pattern_kind = ?{})",
+                    binds.len() - 1,
+                    binds.len()
+                )
+            })
+            .collect();
+        clause.push_str(&format!(" AND ({})", pairs.join(" OR ")));
+    }
     let partition = match query.distinct {
         GlobalSearchDistinct::Md5 => "CASE WHEN md5 = '' THEN node_id ELSE 'md5:' || md5 END",
         GlobalSearchDistinct::Sha256 => {
@@ -195,11 +254,13 @@ fn sql_page(conn: &Connection, query: &GlobalSearchPageQuery) -> (u64, Vec<Globa
         }
         GlobalSearchDistinct::None | GlobalSearchDistinct::File => "node_id",
     };
+    // The sort columns travel with the page columns.
+    let columns = format!("{HIT_COLUMNS}, file_name_low, file_path_low");
     let source = if query.distinct == GlobalSearchDistinct::None {
-        format!("SELECT {HIT_COLUMNS} FROM global_search_hits WHERE {clause}")
+        format!("SELECT {columns} FROM global_search_hits WHERE {clause}")
     } else {
         format!(
-            "SELECT {HIT_COLUMNS} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {partition} ORDER BY hit_seq) AS rn
+            "SELECT {columns} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {partition} ORDER BY hit_seq) AS rn
              FROM global_search_hits WHERE {clause}) WHERE rn = 1"
         )
     };
@@ -212,9 +273,19 @@ fn sql_page(conn: &Connection, query: &GlobalSearchPageQuery) -> (u64, Vec<Globa
         )
         .expect("total");
     let limit = i64::try_from(query.limit).unwrap_or(-1);
+    let direction = if query.sort.desc { "DESC" } else { "ASC" };
+    let order = match query.sort.key {
+        None => String::from("hit_seq"),
+        Some(GlobalSearchSortKey::Name) => format!("file_name_low {direction}, hit_seq"),
+        Some(GlobalSearchSortKey::Path) => {
+            format!("file_path_low {direction}, file_offset {direction}, hit_seq")
+        }
+        Some(GlobalSearchSortKey::Offset) => format!("file_offset {direction}, hit_seq"),
+        Some(GlobalSearchSortKey::MatchCount) => format!("match_count {direction}, hit_seq"),
+    };
     let mut statement = conn
         .prepare(&format!(
-            "{source} ORDER BY hit_seq LIMIT {limit} OFFSET {}",
+            "{source} ORDER BY {order} LIMIT {limit} OFFSET {}",
             query.skip
         ))
         .expect("page sql");
@@ -238,12 +309,98 @@ fn sql_page(conn: &Connection, query: &GlobalSearchPageQuery) -> (u64, Vec<Globa
                 md5: row.get(14)?,
                 sha256: row.get(15)?,
                 source_kind: row.get(16)?,
+                match_start: row.get::<_, Option<i64>>(17)?.map(from_sqlite),
+                match_chars: row.get::<_, Option<i64>>(18)?.map(from_sqlite),
             })
         })
         .expect("page")
         .collect::<Result<Vec<_>, _>>()
         .expect("rows");
     (total as u64, items)
+}
+
+/// A random filter of the generated values: often empty, else one to three of its lists.
+fn random_filter(random: &mut Lcg) -> GlobalSearchHitFilter {
+    let mut filter = GlobalSearchHitFilter::default();
+    if random.below(3) == 0 {
+        return filter;
+    }
+    for _ in 0..1 + random.below(3) {
+        match random.below(5) {
+            0 => filter.patterns.push(GlobalSearchPatternRef {
+                pattern: random
+                    .pick(&["password", "Secret", "密码", "50 4B"])
+                    .to_string(),
+                pattern_kind: random.pick(&["keyword", "regex", "hex"]).to_string(),
+            }),
+            1 => filter
+                .nodes
+                .push(format!("ntfs:part:2:{}", random.below(12))),
+            2 => filter
+                .source_kinds
+                .push(random.pick(&["file", "unallocated"]).to_string()),
+            3 => filter
+                .encodings
+                .push(random.pick(&["UTF-8", "GBK", ""]).to_string()),
+            _ => filter
+                .volumes
+                .push(random.pick(&["part:1", "part:2"]).to_string()),
+        }
+    }
+    filter
+}
+
+/// The facets as SQL groups of the hit table.
+fn sql_facets(conn: &Connection) -> GlobalSearchFacets {
+    let values = |column: &str| -> Vec<GlobalSearchValueFacet> {
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT {column}, COUNT(*) AS hits FROM global_search_hits
+                 GROUP BY {column} ORDER BY hits DESC, {column}"
+            ))
+            .expect("facet sql");
+        statement
+            .query_map([], |row| {
+                Ok(GlobalSearchValueFacet {
+                    value: row.get(0)?,
+                    hits: from_sqlite(row.get(1)?),
+                })
+            })
+            .expect("facet")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("rows")
+    };
+    let mut statement = conn
+        .prepare(
+            "SELECT pattern, pattern_kind, COUNT(*), COUNT(DISTINCT node_id) FROM global_search_hits
+             GROUP BY pattern, pattern_kind ORDER BY MIN(hit_seq)",
+        )
+        .expect("pattern sql");
+    let patterns = statement
+        .query_map([], |row| {
+            Ok(GlobalSearchPatternFacet {
+                pattern: row.get(0)?,
+                pattern_kind: row.get(1)?,
+                hits: from_sqlite(row.get(2)?),
+                files: from_sqlite(row.get(3)?),
+            })
+        })
+        .expect("patterns")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("rows");
+    let total: i64 = conn
+        .query_row("SELECT COUNT(*) FROM global_search_hits", [], |row| {
+            row.get(0)
+        })
+        .expect("total");
+    GlobalSearchFacets {
+        search_id: "search-1".to_string(),
+        total: from_sqlite(total),
+        patterns,
+        source_kinds: values("source_kind"),
+        encodings: values("encoding"),
+        volumes: values("volume_key"),
+    }
 }
 
 fn compare(case_dir: &Path, conn: &Connection, random: &mut Lcg, rounds: usize, label: &str) {
@@ -267,7 +424,21 @@ fn compare(case_dir: &Path, conn: &Connection, random: &mut Lcg, rounds: usize, 
                 GlobalSearchDistinct::Sha256,
             ]),
             after_seq: random.below(3).eq(&0).then(|| random.below(150)),
+            filter: random_filter(random),
+            sort: GlobalSearchHitSort {
+                key: *random.pick(&[
+                    None,
+                    None,
+                    Some(GlobalSearchSortKey::Name),
+                    Some(GlobalSearchSortKey::Path),
+                    Some(GlobalSearchSortKey::Offset),
+                    Some(GlobalSearchSortKey::MatchCount),
+                ]),
+                desc: random.below(2) == 0,
+            },
         };
+        let facets = facets(case_dir, "image-1", "search-1").expect("facets");
+        assert_eq!(facets, sql_facets(conn), "{label} case {case}: facets");
         let page = page(case_dir, "image-1", &query).expect("page");
         let (total, items) = sql_page(conn, &query);
         assert_eq!(page.total, total, "{label} case {case}: total of {query:?}");

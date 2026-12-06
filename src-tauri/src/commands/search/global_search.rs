@@ -22,15 +22,18 @@ use serde::Serialize;
 use crate::app::error::AppError;
 use crate::core::search::global_search::{
     self, GlobalSearchOptions, GlobalSearchParams, GlobalSearchSummary, HitHashParams,
-    HitHashSummary,
+    HitHashSummary, ScanProgress,
 };
 use crate::core::search::global_search_store::{
-    self, GlobalSearchDistinct, GlobalSearchMeta, GlobalSearchPage, GlobalSearchPageQuery,
+    self, GlobalSearchDistinct, GlobalSearchFacets, GlobalSearchFileConditions,
+    GlobalSearchHitFilter, GlobalSearchHitSort, GlobalSearchMeta, GlobalSearchPage,
+    GlobalSearchPageQuery,
 };
 use crate::core::search::keyword::keyword_pattern::{
     self, PatternCheck, PatternKind, SearchPattern,
 };
 use crate::core::search::keyword::keyword_search::MatcherSet;
+use crate::core::search::keyword::keyword_search::SearchEncoding;
 use crate::state::{AppState, GlobalSearchRunState, RunRegistration};
 use crate::task_manager::{TaskCount, TaskFlag, TaskKind, TaskOutcome, TaskProgressUnit};
 use {crate::app::access::loaded_image_app_error, crate::commands::quote_csv_field};
@@ -52,6 +55,8 @@ pub struct GlobalSearchProgress {
     pub files_total: u64,
     pub hits: u64,
     pub matched_files: u64,
+    /// Bytes read from the sources so far.
+    pub bytes: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -185,8 +190,7 @@ pub async fn global_search_start(
         search_deleted: options.search_deleted,
         search_empty_space: options.search_empty_space,
         calc_hash: options.calc_hash,
-        scope_json: serde_json::to_string(&serialize_scope(&options, &patterns))
-            .map_err(|err| AppError::internal(format!("序列化搜索范围失败：{err}")))?,
+        scope_json: serialize_scope(&options).to_string(),
         status: "running".to_string(),
         error: None,
         started_ms,
@@ -200,6 +204,14 @@ pub async fn global_search_start(
         truncated: false,
         unindexed: Vec::new(),
         patterns: patterns.clone(),
+        per_file_cap: options.per_file_cap,
+        global_cap: options.global_cap,
+        stop_after_first: options.stop_after_first,
+        tree_paths: options.scope.tree_paths.clone(),
+        file_conditions: file_conditions(&options),
+        query_key: query_key(&options, &patterns, &encodings),
+        pinned: false,
+        bytes_scanned: 0,
     };
     // Register the search as live before writing the running row. The task list reads rows before
     // the live set, so a newly started search cannot be mistaken for an orphan.
@@ -243,7 +255,14 @@ pub async fn global_search_start(
     let scan_search_id = search_id.clone();
     let outcome = tokio::task::spawn_blocking(move || -> anyhow::Result<GlobalSearchSummary> {
         let _resource_permit = resource_permit;
-        let on_progress = |files_done: u64, files_total: u64, hits: u64, matched_files: u64| {
+        let on_progress = |scanned: &ScanProgress| {
+            let ScanProgress {
+                files_done,
+                files_total,
+                hits,
+                matched_files,
+                bytes,
+            } = *scanned;
             let progress = GlobalSearchProgress {
                 search_id: scan_search_id.clone(),
                 image_id: scan_image_id.to_string(),
@@ -251,6 +270,7 @@ pub async fn global_search_start(
                 files_total,
                 hits,
                 matched_files,
+                bytes,
             };
             if let Err(err) = app_for_progress.emit(GLOBAL_SEARCH_PROGRESS_EVENT, &progress) {
                 tracing::warn!("emit {GLOBAL_SEARCH_PROGRESS_EVENT} failed: {err}");
@@ -311,6 +331,7 @@ pub async fn global_search_start(
             final_meta.read_errors = summary.read_errors;
             final_meta.truncated = summary.truncated;
             final_meta.unindexed = summary.unindexed.clone();
+            final_meta.bytes_scanned = summary.bytes_scanned;
         }
         Err(error) => {
             final_meta.status = "failed".to_string();
@@ -372,19 +393,69 @@ pub async fn global_search_start(
     Ok(summary)
 }
 
-/// Serialize the scope for display (partition, tag, or tree node) and, under `query`, what the
-/// search record keeps beyond its columns: the patterns as the search ran them.
-fn serialize_scope(options: &GlobalSearchOptions, patterns: &[SearchPattern]) -> serde_json::Value {
+/// The file conditions of the scope, as the search record keeps them.
+fn file_conditions(options: &GlobalSearchOptions) -> GlobalSearchFileConditions {
+    GlobalSearchFileConditions {
+        name_glob: options
+            .scope
+            .name_glob
+            .as_deref()
+            .map(str::trim)
+            .filter(|glob| !glob.is_empty())
+            .map(str::to_string),
+        extensions: options.scope.extensions.clone(),
+        min_size: options.scope.min_size,
+        max_size: options.scope.max_size,
+    }
+}
+
+/// Equal for searches of the same query: the patterns (not their preset names), the encodings,
+/// the options, the scope and the limits.
+fn query_key(
+    options: &GlobalSearchOptions,
+    patterns: &[SearchPattern],
+    encodings: &[SearchEncoding],
+) -> String {
+    use sha2::Digest as _;
+    let sorted = |list: &[String]| {
+        let mut list = list.to_vec();
+        list.sort();
+        list
+    };
+    let canonical = serde_json::json!({
+        "patterns": patterns
+            .iter()
+            .map(|pattern| serde_json::json!([pattern.kind, pattern.text]))
+            .collect::<Vec<_>>(),
+        "encodings": encodings.iter().map(|encoding| encoding.label()).collect::<Vec<_>>(),
+        "match_case": options.match_case,
+        "search_deleted": options.search_deleted,
+        "search_empty_space": options.search_empty_space,
+        "calc_hash": options.calc_hash,
+        "partitions": sorted(&options.scope.partitions),
+        "tags": sorted(&options.scope.tags),
+        "tree_nodes": sorted(&options.scope.tree_nodes),
+        "files": file_conditions(options),
+        "per_file_cap": options.per_file_cap,
+        "global_cap": options.global_cap,
+        "stop_after_first": options.stop_after_first,
+    });
+    hex::encode(sha2::Sha256::digest(canonical.to_string().as_bytes()))
+}
+
+/// Serialize the scope for display: partition, tag, or tree node.
+fn serialize_scope(options: &GlobalSearchOptions) -> serde_json::Value {
     serde_json::json!({
         "partitions": options.scope.partitions,
         "tags": options.scope.tags,
         "treeNodes": options.scope.tree_nodes,
-        "query": { "patterns": patterns },
     })
 }
 
-/// Page hits with server-side filters, deduplication, and incremental updates. `distinct` can be
-/// `file` or `sha256`, and `after_seq` is the polling cursor.
+/// Page hits with server-side filters, deduplication, sorting and incremental updates. `distinct`
+/// can be `file`, `md5` or `sha256`; `filter` keeps hits by pattern, file node, source kind,
+/// encoding and volume; `sort` orders them by name, path, offset or match count (scan order
+/// without one); `after_seq` is the polling cursor.
 #[cfg_attr(feature = "desktop", tauri::command)]
 #[allow(clippy::too_many_arguments)]
 pub async fn global_search_hits_page(
@@ -396,6 +467,8 @@ pub async fn global_search_hits_page(
     keyword: Option<String>,
     distinct: Option<String>,
     after_seq: Option<u64>,
+    filter: Option<GlobalSearchHitFilter>,
+    sort: Option<GlobalSearchHitSort>,
 ) -> Result<GlobalSearchPage, AppError> {
     let case_dir = active_case_dir(&state).await?;
     let query = GlobalSearchPageQuery {
@@ -406,11 +479,48 @@ pub async fn global_search_hits_page(
         distinct: GlobalSearchDistinct::parse(distinct.as_deref())
             .map_err(|err| AppError::invalid_input(err.to_string()))?,
         after_seq,
+        filter: filter.unwrap_or_default(),
+        sort: sort.unwrap_or_default(),
     };
     tokio::task::spawn_blocking(move || global_search_store::page(&case_dir, &image_id, &query))
         .await
         .map_err(|err| AppError::task_panicked("global_search_hits_page", err))?
         .map_err(|err| AppError::from(err.context("读取搜索命中失败")))
+}
+
+/// The hit counts of a search by pattern (with the files each pattern is in), source kind,
+/// encoding and volume. Reads only the small columns of the hits; the search may still be running.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn global_search_facets(
+    state: State<'_, AppState>,
+    image_id: ImageId,
+    search_id: String,
+) -> Result<GlobalSearchFacets, AppError> {
+    let case_dir = active_case_dir(&state).await?;
+    tokio::task::spawn_blocking(move || {
+        global_search_store::facets(&case_dir, &image_id, &search_id)
+    })
+    .await
+    .map_err(|err| AppError::task_panicked("global_search_facets", err))?
+    .map_err(|err| AppError::from(err.context("统计搜索命中失败")))
+}
+
+/// Pin or unpin a search. A pinned search is kept whatever the number of searches and is not
+/// replaced by a later run of the same query. Returns whether the search exists.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn global_search_history_pin(
+    state: State<'_, AppState>,
+    image_id: ImageId,
+    search_id: String,
+    pinned: bool,
+) -> Result<bool, AppError> {
+    let case_dir = active_case_dir(&state).await?;
+    tokio::task::spawn_blocking(move || {
+        global_search_store::set_pinned(&case_dir, &image_id, &search_id, pinned)
+    })
+    .await
+    .map_err(|err| AppError::task_panicked("global_search_history_pin", err))?
+    .map_err(|err| AppError::from(err.context("固定搜索失败")))
 }
 
 /// Task id of a search's MD5 pass; one pass per search runs at a time.
@@ -589,9 +699,10 @@ pub async fn global_search_history_delete(
     Ok(deleted)
 }
 
-/// Stream hits as UTF-8 CSV with a BOM using the table's current filters and deduplication. Write
-/// one row at a time to bound memory.
+/// Stream hits as UTF-8 CSV with a BOM using the table's current filters, deduplication and order.
+/// Write one row at a time to bound memory.
 #[cfg_attr(feature = "desktop", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn global_search_export(
     state: State<'_, AppState>,
     image_id: ImageId,
@@ -599,6 +710,8 @@ pub async fn global_search_export(
     destination: String,
     keyword: Option<String>,
     distinct: Option<String>,
+    filter: Option<GlobalSearchHitFilter>,
+    sort: Option<GlobalSearchHitSort>,
 ) -> Result<GlobalSearchExportResult, AppError> {
     let case_dir = active_case_dir(&state).await?;
     let query = GlobalSearchPageQuery {
@@ -609,6 +722,8 @@ pub async fn global_search_export(
         distinct: GlobalSearchDistinct::parse(distinct.as_deref())
             .map_err(|err| AppError::invalid_input(err.to_string()))?,
         after_seq: None,
+        filter: filter.unwrap_or_default(),
+        sort: sort.unwrap_or_default(),
     };
     tokio::task::spawn_blocking(move || -> Result<GlobalSearchExportResult, AppError> {
         let file = std::fs::File::create_new(&destination)

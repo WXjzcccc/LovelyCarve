@@ -87,8 +87,8 @@ const MAX_SEARCH_WORKERS: usize = 64;
 /// Upper bound on CalcHash workers: the pool size the hash pass has always
 /// had. It reads every matched source once more, without a [`Throttle`].
 const MAX_HASH_WORKERS: usize = 16;
-const DEFAULT_PER_FILE_CAP: u32 = 100;
-const DEFAULT_GLOBAL_CAP: u32 = 200_000;
+pub(crate) const DEFAULT_PER_FILE_CAP: u32 = 100;
+pub(crate) const DEFAULT_GLOBAL_CAP: u32 = 200_000;
 /// Chunk size for the CalcHash second pass.
 const HASH_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// Sources to update per CalcHash transaction.
@@ -125,6 +125,53 @@ pub struct GlobalSearchScope {
     /// Selected tree nodes. A directory expands to its subtree, while a file resolves to one file.
     #[serde(default)]
     pub tree_nodes: Vec<String>,
+    /// How the tree nodes are shown, in the same order; kept with the search record.
+    #[serde(default)]
+    pub tree_paths: Vec<String>,
+    /// File conditions, on top of any scope: a case-insensitive glob over the whole file name
+    /// (`*`, `?`, `[abc]`, `[^abc]`), extensions and a size range, meant as the file query
+    /// (`find`) means them. With any of them, unallocated space and partition gaps are not
+    /// searched.
+    #[serde(default)]
+    pub name_glob: Option<String>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub min_size: Option<u64>,
+    #[serde(default)]
+    pub max_size: Option<u64>,
+}
+
+impl GlobalSearchScope {
+    /// Whether a file condition narrows the files.
+    pub fn has_file_conditions(&self) -> bool {
+        self.name_glob
+            .as_deref()
+            .is_some_and(|glob| !glob.trim().is_empty())
+            || !self.extensions.is_empty()
+            || self.min_size.is_some()
+            || self.max_size.is_some()
+    }
+
+    /// The file conditions as a filter of the file query.
+    pub fn file_filter(&self) -> volume_index::FileFilter {
+        volume_index::FileFilter {
+            name_glob: self
+                .name_glob
+                .as_deref()
+                .map(str::trim)
+                .filter(|glob| !glob.is_empty())
+                .map(str::to_string),
+            extensions: self.extensions.clone(),
+            min_size: self
+                .min_size
+                .map(|size| i64::try_from(size).unwrap_or(i64::MAX)),
+            max_size: self
+                .max_size
+                .map(|size| i64::try_from(size).unwrap_or(i64::MAX)),
+            ..volume_index::FileFilter::default()
+        }
+    }
 }
 
 /// Complete search parameters in the snake_case wire format.
@@ -165,9 +212,19 @@ pub struct GlobalSearchOptions {
     pub global_cap: u32,
 }
 
-/// Progress callback for scanned and total units, accumulated hits, and sources with hits. Workers
-/// share its `Sync` reference.
-pub type ProgressSink<'a> = &'a (dyn Fn(u64, u64, u64, u64) + Sync);
+/// Where a running search stands: sources scanned and planned, hits and sources with hits so far,
+/// and the bytes read from the sources.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScanProgress {
+    pub files_done: u64,
+    pub files_total: u64,
+    pub hits: u64,
+    pub matched_files: u64,
+    pub bytes: u64,
+}
+
+/// Progress callback. Workers share its `Sync` reference.
+pub type ProgressSink<'a> = &'a (dyn Fn(&ScanProgress) + Sync);
 
 /// Engine input. The command layer compiles patterns and encodings once.
 pub struct GlobalSearchParams<'a> {
@@ -215,6 +272,8 @@ pub struct GlobalSearchSummary {
     pub elapsed_ms: u64,
     pub files_scanned: u64,
     pub files_total: u64,
+    /// Bytes read from the sources.
+    pub bytes_scanned: u64,
     /// Files that could not be read, and directories in scope whose files the
     /// index lacks because the directory could not be.
     pub read_errors: u64,

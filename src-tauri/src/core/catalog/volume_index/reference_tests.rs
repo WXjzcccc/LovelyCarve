@@ -13,9 +13,10 @@ use super::test_support::source;
 use super::{
     category_summary, child_counts, children, children_page, finish_index, flat_ext_counts,
     flat_page, identity_of, indexed_page, meta, node_id_for_meta_addr, node_row, node_row_by_path,
-    node_with_parent, parent_key, push_entry, query_files, row_count, subtree_has_file,
-    subtree_has_files, verify, visit_files, visit_rows, ChildCounts, FileFilter, FileHit,
-    FileScope, FlatExtCounts, FlatIndexPage, FlatPageQuery, IndexReader, NodePage, NodeRow,
+    node_with_parent, parent_key, push_entry, query_files, row_count, select_files,
+    subtree_has_file, subtree_has_files, verify, visit_files, visit_rows, ChildCounts, FileFilter,
+    FileHit, FileScope, FlatExtCounts, FlatIndexPage, FlatPageQuery, IndexReader, NodePage,
+    NodeRow,
 };
 use crate::core::catalog::directory_query::{self, DirectoryQuery};
 use crate::core::catalog::flat_query::{
@@ -1339,7 +1340,7 @@ fn file_seen(entry: &SnapshotEntry) -> FileSeen {
 /// The files a search of `scope` reads, sorted.
 fn files_seen(index: &IndexReader, scope: Option<&FileScope>) -> Vec<FileSeen> {
     let mut seen = Vec::new();
-    let flow = visit_files(index, scope, &mut |file| {
+    let flow = visit_files(index, scope, None, &mut |file| {
         seen.push((
             file.nid.to_string(),
             file.name.to_string(),
@@ -1423,7 +1424,7 @@ fn whole_index_reads_follow_the_walked_rows() {
     .expect("visit rows");
     assert_eq!((flow, seen), (ControlFlow::Break(()), 5));
     let mut seen = 0;
-    let flow = visit_files(index, None, &mut |_| {
+    let flow = visit_files(index, None, None, &mut |_| {
         seen += 1;
         Ok(if seen == 3 {
             ControlFlow::Break(())
@@ -1433,7 +1434,7 @@ fn whole_index_reads_follow_the_walked_rows() {
     })
     .expect("visit files");
     assert_eq!((flow, seen), (ControlFlow::Break(()), 3));
-    let failed = visit_files(index, None, &mut |_| anyhow::bail!("stop here"));
+    let failed = visit_files(index, None, None, &mut |_| anyhow::bail!("stop here"));
     assert_eq!(failed.expect_err("fails").to_string(), "stop here");
 
     // Scoped searches: directories (one inside another, a deleted one whose
@@ -1533,6 +1534,63 @@ fn whole_index_reads_follow_the_walked_rows() {
         assert_eq!(files_seen(index, Some(scope)), expected, "{scope:?}");
     }
     assert!(scoped > 60, "{scoped} files in the scopes");
+}
+
+#[test]
+fn file_conditions_of_a_search_keep_what_the_file_query_keeps() {
+    let volume = volume(random_volume(0x5EA2C4, 50, 800));
+    let index = &volume.index;
+    let searched: HashSet<&str> = volume
+        .entries
+        .iter()
+        .filter(|entry| is_searched(entry))
+        .map(|entry| entry.node.id.as_str())
+        .collect();
+    let outer = volume
+        .entries
+        .iter()
+        .find(|entry| entry.node.kind == NodeKind::Dir && !entry.node.deleted)
+        .expect("a directory");
+    let below = format!("{}/", outer.path);
+    let scope = FileScope {
+        directories: vec![outer.node.id.clone()],
+        files: HashSet::new(),
+    };
+    let mut matched = 0;
+    for filter in file_filters(&volume) {
+        // A search takes every file the query keeps, not a page of them.
+        let filter = FileFilter {
+            limit: 5_000,
+            offset: 0,
+            ..filter
+        }
+        .normalized();
+        let kept: Vec<(String, String)> = file_hits(&volume.entries, &filter)
+            .into_iter()
+            .filter(|hit| searched.contains(hit.nid.as_str()))
+            .map(|hit| (hit.nid, hit.full_path))
+            .collect();
+        let selection = select_files(index, &filter).expect("select");
+        for scope in [None, Some(&scope)] {
+            let mut expected: Vec<String> = kept
+                .iter()
+                .filter(|(_, path)| scope.is_none() || path.starts_with(&below))
+                .map(|(nid, _)| nid.clone())
+                .collect();
+            expected.sort();
+            let mut seen = Vec::new();
+            let flow = visit_files(index, scope, Some(&selection), &mut |file| {
+                seen.push(file.nid.to_string());
+                Ok(ControlFlow::Continue(()))
+            })
+            .expect("visit files");
+            assert_eq!(flow, ControlFlow::Continue(()));
+            seen.sort();
+            matched += expected.len();
+            assert_eq!(seen, expected, "{filter:?} in {scope:?}");
+        }
+    }
+    assert!(matched > 500, "{matched} files kept");
 }
 
 #[test]

@@ -10,10 +10,12 @@ pub fn create_running(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Resul
         "INSERT OR REPLACE INTO global_search_history (
             search_id, keywords_json, regexes_json, codepages_json,
             match_case, search_deleted, search_empty_space, calc_hash, scope_json,
+            query_json, query_key, pinned,
             status, error, started_ms, finished_ms,
             files_total, files_scanned, matched_file_count, total_matches,
-            record_count, read_errors, truncated
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            record_count, read_errors, truncated, bytes_scanned
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,
+            ?23,?24)",
         rusqlite::params![
             meta.search_id,
             serde_json::to_string(&meta.keywords)?,
@@ -24,6 +26,9 @@ pub fn create_running(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Resul
             meta.search_empty_space,
             meta.calc_hash,
             meta.scope_json,
+            serde_json::to_string(&StoredQuery::of(meta))?,
+            meta.query_key,
+            meta.pinned,
             meta.status,
             meta.error,
             meta.started_ms,
@@ -35,15 +40,18 @@ pub fn create_running(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Resul
             to_sqlite(meta.record_count),
             to_sqlite(meta.read_errors),
             meta.truncated,
+            to_sqlite(meta.bytes_scanned),
         ],
     )
     .with_context(|| "insert global search history row")?;
     Ok(())
 }
 
-/// Finalize the terminal status and counts. Derive `record_count` from the stored hits, prune
-/// searches beyond [`HISTORY_MAX_PER_IMAGE`] with their hits, and merge the chunks of this search,
-/// with the digests stored for its files, into one.
+/// Finalize the terminal status and counts. Derive `record_count` from the stored hits. A search
+/// that ran through with every volume in scope indexed replaces the other finished, unpinned
+/// searches of its query key. Prune unpinned searches beyond [`HISTORY_MAX_PER_IMAGE`] with their
+/// hits, and merge the chunks of this search, with the digests stored for its files, into one. The
+/// query and the pin stay as they are.
 ///
 /// If the task row was already deleted, remove later hits as well. An active search can survive the
 /// deletion wait of ten seconds or lose its task row to history pruning. Do not leave orphaned
@@ -60,7 +68,7 @@ pub fn finish(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
         "UPDATE global_search_history SET
             status = ?2, error = ?3, finished_ms = ?4, files_total = ?5,
             files_scanned = ?6, matched_file_count = ?7, total_matches = ?8,
-            record_count = ?9, read_errors = ?10, truncated = ?11
+            record_count = ?9, read_errors = ?10, truncated = ?11, bytes_scanned = ?12
          WHERE search_id = ?1",
         rusqlite::params![
             meta.search_id,
@@ -74,6 +82,7 @@ pub fn finish(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
             record_count,
             to_sqlite(meta.read_errors),
             meta.truncated,
+            to_sqlite(meta.bytes_scanned),
         ],
     )?;
     if !meta.unindexed.is_empty() {
@@ -84,14 +93,43 @@ pub fn finish(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
             rusqlite::params![meta.search_id, serde_json::to_string(&meta.unindexed)?],
         )?;
     }
+
     let mut retired = Vec::new();
     if updated == 0 {
         retired.extend(chunks::delete_search_rows(&tx, &meta.search_id)?);
     }
-    // Keep only the newest N searches per evidence, including active ones.
+    // A search that ran through replaces the finished, unpinned searches of its query; one that
+    // lacked a volume's index searched less than the query asks for.
+    let complete = meta.status == "success" && meta.unindexed.is_empty();
+    let replaced: Vec<String> = if updated > 0 && complete {
+        let mut stmt = tx.prepare(
+            "SELECT older.search_id FROM global_search_history AS older
+             JOIN global_search_history AS this ON this.search_id = ?1
+             WHERE older.search_id != this.search_id
+               AND older.status != 'running'
+               AND older.pinned = 0
+               AND this.query_key != ''
+               AND older.query_key = this.query_key",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![meta.search_id], |row| {
+            row.get::<_, String>(0)
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
+    for search_id in &replaced {
+        retired.extend(chunks::delete_search_rows(&tx, search_id)?);
+        tx.execute(
+            "DELETE FROM global_search_history WHERE search_id = ?1",
+            rusqlite::params![search_id],
+        )?;
+    }
+    // Keep only the newest N unpinned searches per evidence, including active ones.
     let stale: Vec<String> = {
         let mut stmt = tx.prepare(
             "SELECT search_id FROM global_search_history
+             WHERE pinned = 0
              ORDER BY started_ms DESC, search_id DESC
              LIMIT -1 OFFSET ?1",
         )?;
@@ -218,6 +256,23 @@ pub fn history_get(
     )
     .optional()
     .map_err(Into::into)
+}
+
+/// Pin or unpin a search. Returns whether the search exists.
+pub fn set_pinned(
+    case_dir: &Path,
+    image_id: &str,
+    search_id: &str,
+    pinned: bool,
+) -> anyhow::Result<bool> {
+    let Some(conn) = open_existing(case_dir, image_id, SCHEMA.busy_timeout)? else {
+        return Ok(false);
+    };
+    let changed = conn.execute(
+        "UPDATE global_search_history SET pinned = ?2 WHERE search_id = ?1",
+        rusqlite::params![search_id, pinned],
+    )?;
+    Ok(changed > 0)
 }
 
 /// Delete a search with its hits and digests.

@@ -1,6 +1,7 @@
 use super::test_support::{page_query, sample_hit, sample_meta};
 use super::*;
 use crate::core::casework::case_paths;
+use crate::core::search::keyword::keyword_pattern::PatternKind;
 
 fn live(search_ids: &[&str]) -> HashSet<String> {
     search_ids.iter().map(|id| id.to_string()).collect()
@@ -542,6 +543,183 @@ fn history_prunes_beyond_limit() {
     );
 }
 
+/// A search of the query `key`.
+fn keyed_meta(search_id: &str, key: &str, started_ms: i64) -> GlobalSearchMeta {
+    GlobalSearchMeta {
+        query_key: key.to_string(),
+        started_ms,
+        ..sample_meta(search_id, "running")
+    }
+}
+
+/// Runs a search with one hit to `status`.
+fn run_search(case_dir: &Path, meta: &GlobalSearchMeta, status: &str) {
+    create_running(case_dir, meta).expect("create");
+    append_hits(
+        case_dir,
+        "image-1",
+        &meta.search_id,
+        &[sample_hit(0, "a.txt", "x")],
+    )
+    .expect("hits");
+    let finished = GlobalSearchMeta {
+        status: status.to_string(),
+        finished_ms: Some(meta.started_ms + 1),
+        ..meta.clone()
+    };
+    finish(case_dir, &finished).expect("finish");
+}
+
+/// The searches listed, newest first; a search `live` runs.
+fn listed(case_dir: &Path) -> Vec<(String, bool)> {
+    history_list(case_dir, "image-1", 100, || live(&["live"]))
+        .expect("list")
+        .into_iter()
+        .map(|meta| (meta.search_id, meta.pinned))
+        .collect()
+}
+
+fn entry(search_id: &str, pinned: bool) -> (String, bool) {
+    (search_id.to_string(), pinned)
+}
+
+#[test]
+fn a_search_that_runs_through_replaces_the_unpinned_runs_of_its_query() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let case_dir = dir.path();
+    run_search(case_dir, &keyed_meta("pinned", "k1", 1000), "success");
+    assert!(set_pinned(case_dir, "image-1", "pinned", true).expect("pin"));
+    run_search(case_dir, &keyed_meta("first", "k1", 1001), "success");
+    run_search(case_dir, &keyed_meta("other", "k2", 1002), "success");
+    // Searches without a query key replace none.
+    for (search_id, started_ms) in [("old-1", 1003), ("old-2", 1004)] {
+        let meta = GlobalSearchMeta {
+            started_ms,
+            ..sample_meta(search_id, "running")
+        };
+        run_search(case_dir, &meta, "success");
+    }
+    // A run that did not finish, or lacked a volume's index, replaces nothing.
+    run_search(case_dir, &keyed_meta("cancelled", "k1", 1005), "cancelled");
+    let lacking = GlobalSearchMeta {
+        unindexed: vec!["part:1".into()],
+        ..keyed_meta("lacking", "k1", 1006)
+    };
+    run_search(case_dir, &lacking, "success");
+    assert_eq!(
+        listed(case_dir),
+        [
+            entry("lacking", false),
+            entry("cancelled", false),
+            entry("old-2", false),
+            entry("old-1", false),
+            entry("other", false),
+            entry("first", false),
+            entry("pinned", true),
+        ]
+    );
+    // A running search of the query stays; the next run through replaces the others.
+    create_running(case_dir, &keyed_meta("live", "k1", 1007)).expect("create live");
+    run_search(case_dir, &keyed_meta("second", "k1", 1008), "success");
+    assert_eq!(
+        listed(case_dir),
+        [
+            entry("live", false),
+            entry("second", false),
+            entry("old-2", false),
+            entry("old-1", false),
+            entry("other", false),
+            entry("pinned", true),
+        ]
+    );
+    for (search_id, hits) in [
+        ("first", 0),
+        ("cancelled", 0),
+        ("lacking", 0),
+        ("pinned", 1),
+        ("second", 1),
+    ] {
+        assert_eq!(
+            page(case_dir, "image-1", &page_query(search_id))
+                .expect("page")
+                .total,
+            hits,
+            "{search_id}"
+        );
+    }
+}
+#[test]
+fn pinned_searches_outlast_the_history_limit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let case_dir = dir.path();
+    run_search(case_dir, &keyed_meta("pinned", "k-pinned", 999), "success");
+    assert!(set_pinned(case_dir, "image-1", "pinned", true).expect("pin"));
+    for index in 0..(HISTORY_MAX_PER_IMAGE + 3) {
+        let meta = keyed_meta(
+            &format!("search-{index}"),
+            &format!("k{index}"),
+            1000 + index as i64,
+        );
+        run_search(case_dir, &meta, "success");
+    }
+    let entries = listed(case_dir);
+    assert_eq!(entries.len(), HISTORY_MAX_PER_IMAGE + 1);
+    assert_eq!(entries.last(), Some(&entry("pinned", true)));
+    // Unpinned, it goes with the next search.
+    assert!(set_pinned(case_dir, "image-1", "pinned", false).expect("unpin"));
+    run_search(case_dir, &keyed_meta("last", "k-last", 2000), "success");
+    let entries = listed(case_dir);
+    assert_eq!(entries.len(), HISTORY_MAX_PER_IMAGE);
+    assert!(entries.iter().all(|(search_id, _)| search_id != "pinned"));
+    // Only searches that exist can be pinned.
+    assert!(!set_pinned(case_dir, "image-1", "missing", true).expect("pin missing"));
+    assert!(!set_pinned(case_dir, "image-2", "last", true).expect("no store"));
+}
+
+#[test]
+fn the_whole_query_comes_back_with_the_search() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let running = GlobalSearchMeta {
+        scope_json: r#"{"partitions":["part:0"],"tags":[],"treeNodes":["n1"]}"#.to_string(),
+        patterns: vec![
+            SearchPattern::new(PatternKind::Hex, "50 4B 03 04"),
+            SearchPattern {
+                label: Some("口令".to_string()),
+                ..SearchPattern::new(PatternKind::Text, "password")
+            },
+        ],
+        per_file_cap: 5,
+        global_cap: 10,
+        stop_after_first: true,
+        tree_paths: vec!["/etc".to_string()],
+        file_conditions: GlobalSearchFileConditions {
+            name_glob: Some("*.txt".to_string()),
+            extensions: vec!["log".to_string()],
+            min_size: Some(1),
+            max_size: None,
+        },
+        query_key: "k".to_string(),
+        ..sample_meta("search-1", "running")
+    };
+    create_running(dir.path(), &running).expect("create");
+    assert!(set_pinned(dir.path(), "image-1", "search-1", true).expect("pin"));
+    // Finishing keeps the pin.
+    let finished = GlobalSearchMeta {
+        status: "success".to_string(),
+        finished_ms: Some(2000),
+        bytes_scanned: 4096,
+        unindexed: vec!["part:1".into()],
+        ..running
+    };
+    finish(dir.path(), &finished).expect("finish");
+    assert_eq!(
+        history_get(dir.path(), "image-1", "search-1").expect("get"),
+        Some(GlobalSearchMeta {
+            pinned: true,
+            ..finished
+        })
+    );
+}
 #[test]
 fn heal_drops_damaged_searches_old_stores_and_stray_chunks() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -584,7 +762,7 @@ fn heal_drops_damaged_searches_old_stores_and_stray_chunks() {
     let path = case_paths::evidence_db_path(dir.path(), "image-1", EvidenceDb::Search);
     case_paths::remove_database_files(&path).expect("remove");
     let old = Connection::open(&path).expect("old");
-    old.execute_batch("PRAGMA application_id = 1279480658; PRAGMA user_version = 1;")
+    old.execute_batch("PRAGMA application_id = 1279480658; PRAGMA user_version = 2;")
         .expect("old stamp");
     drop(old);
     heal(dir.path(), "image-1");

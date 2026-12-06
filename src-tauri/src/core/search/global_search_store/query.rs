@@ -1,11 +1,14 @@
 //! Pages, counts and exports of a search's hits, read from its chunks in
 //! sequence order.
 //!
-//! The meaning is the former SQL's: `after_seq` keeps hits after the cursor;
-//! a keyword keeps hits whose lowercased context preview, file name, file
-//! path or pattern contains the lowercased keyword; deduplication then keeps
-//! the first hit per file `node_id`, per MD5 or per SHA-256 (falling back to
-//! the node id for sources without that digest); `total` counts what is kept.
+//! The meaning is the reference SQL's: `after_seq` keeps hits after the
+//! cursor; the filter keeps hits whose pattern, node, source kind, encoding
+//! and volume are in its lists; a keyword keeps hits whose lowercased context
+//! preview, file name, file path or pattern contains the lowercased keyword;
+//! deduplication then keeps the first hit per file `node_id`, per MD5 or per
+//! SHA-256 (falling back to the node id for sources without that digest);
+//! `total` counts what is kept. A sort key orders the kept hits, equal keys in
+//! scan order.
 //! A source's digest is the one stored for it when that is not empty, else the
 //! one its hits were written with, as the former in-place update left them.
 
@@ -202,10 +205,91 @@ fn matching_rows(chunk: &HitView<'_>, start: u32, keyword: &Keyword) -> anyhow::
     Ok(rows.concat())
 }
 
+/// Which pattern, source and encoding ids of one chunk a filter keeps;
+/// `None` where it keeps every id.
+struct ChunkFilter {
+    patterns: Option<Vec<bool>>,
+    sources: Option<Vec<bool>>,
+    encodings: Option<Vec<bool>>,
+}
+
+/// Whether `value` is in `list`; an empty list holds everything.
+fn listed(list: &[String], value: &str) -> bool {
+    list.is_empty() || list.iter().any(|item| item == value)
+}
+
+impl ChunkFilter {
+    fn of(chunk: &HitView<'_>, filter: &GlobalSearchHitFilter) -> anyhow::Result<Self> {
+        let patterns = if filter.patterns.is_empty() {
+            None
+        } else {
+            Some(
+                (0..chunk.pattern_count())
+                    .map(|id| {
+                        let (pattern, kind) = chunk.pattern(id)?;
+                        Ok(filter
+                            .patterns
+                            .iter()
+                            .any(|wanted| wanted.pattern == pattern && wanted.pattern_kind == kind))
+                    })
+                    .collect::<anyhow::Result<Vec<bool>>>()?,
+            )
+        };
+        let sources = if filter.nodes.is_empty()
+            && filter.source_kinds.is_empty()
+            && filter.volumes.is_empty()
+        {
+            None
+        } else {
+            Some(
+                (0..chunk.source_count())
+                    .map(|source| {
+                        Ok(listed(
+                            &filter.nodes,
+                            chunk.source_text(source, SourceText::NodeId)?,
+                        ) && listed(
+                            &filter.source_kinds,
+                            chunk.source_text(source, SourceText::SourceKind)?,
+                        ) && listed(
+                            &filter.volumes,
+                            chunk.source_text(source, SourceText::VolumeKey)?,
+                        ))
+                    })
+                    .collect::<anyhow::Result<Vec<bool>>>()?,
+            )
+        };
+        let encodings = if filter.encodings.is_empty() {
+            None
+        } else {
+            Some(
+                (0..chunk.encoding_count())
+                    .map(|id| Ok(listed(&filter.encodings, chunk.encoding(id)?)))
+                    .collect::<anyhow::Result<Vec<bool>>>()?,
+            )
+        };
+        Ok(Self {
+            patterns,
+            sources,
+            encodings,
+        })
+    }
+
+    fn keeps(&self, chunk: &HitView<'_>, row: u32) -> anyhow::Result<bool> {
+        let kept = |ids: &Option<Vec<bool>>, id: u32| {
+            ids.as_ref()
+                .is_none_or(|ids| ids.get(id as usize).copied().unwrap_or(false))
+        };
+        Ok(kept(&self.patterns, chunk.pattern_of(row)?)
+            && kept(&self.sources, chunk.source_of(row)?)
+            && kept(&self.encodings, chunk.encoding_of(row)?))
+    }
+}
+
 fn select(search: &SearchChunks, query: &GlobalSearchPageQuery) -> anyhow::Result<Kept> {
     let starts = first_rows(search, query.after_seq);
     let keyword = Keyword::of(query.keyword.as_deref());
-    if keyword.is_none() && query.distinct == GlobalSearchDistinct::None {
+    if keyword.is_none() && query.distinct == GlobalSearchDistinct::None && query.filter.is_empty()
+    {
         return Ok(Kept::Tail(starts));
     }
     let mut key_ids: HashMap<String, u32> = HashMap::new();
@@ -219,8 +303,17 @@ fn select(search: &SearchChunks, query: &GlobalSearchPageQuery) -> anyhow::Resul
             distinct => source_keys(&chunk, distinct, &search.digests, &mut key_ids)?,
         };
         seen.resize(key_ids.len(), false);
+        let filter = match query.filter.is_empty() {
+            true => None,
+            false => Some(ChunkFilter::of(&chunk, &query.filter)?),
+        };
         // Deduplication keeps the first hit of a group, so it takes the rows in order.
         let mut keep = |row: u32| -> anyhow::Result<()> {
+            if let Some(filter) = &filter {
+                if !filter.keeps(&chunk, row)? {
+                    return Ok(());
+                }
+            }
             let key = match keys.is_empty() {
                 true => None,
                 false => keys.get(chunk.source_of(row)? as usize),
@@ -245,6 +338,68 @@ fn select(search: &SearchChunks, query: &GlobalSearchPageQuery) -> anyhow::Resul
         }
     }
     Ok(Kept::Rows(kept))
+}
+
+/// What a kept hit sorts by.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum SortValue {
+    Text(String, u64),
+    Number(u64),
+}
+
+/// The kept hits in the order `sort` asks for; equal keys keep their scan order.
+fn sorted(search: &SearchChunks, kept: Kept, sort: GlobalSearchHitSort) -> anyhow::Result<Kept> {
+    let Some(key) = sort.key else {
+        return Ok(kept);
+    };
+    let rows = match kept {
+        Kept::Rows(rows) => rows,
+        tail @ Kept::Tail(_) => tail.window(search, 0, u64::MAX),
+    };
+    let views: Vec<HitView<'_>> = search.chunks.iter().map(|chunk| chunk.view()).collect();
+    // The lowercased names or paths of the sources, per chunk, made once.
+    let mut texts: Vec<Option<Vec<String>>> = vec![None; views.len()];
+    let mut keyed = Vec::with_capacity(rows.len());
+    for (chunk, row) in rows {
+        let view = views.get(chunk as usize).context("hit chunk vanished")?;
+        let value = match key {
+            GlobalSearchSortKey::Offset => SortValue::Number(view.file_offset(row)?),
+            GlobalSearchSortKey::MatchCount => SortValue::Number(view.match_count(row)?),
+            GlobalSearchSortKey::Name | GlobalSearchSortKey::Path => {
+                let field = match key {
+                    GlobalSearchSortKey::Name => SourceText::FileName,
+                    _ => SourceText::FilePath,
+                };
+                let slot = &mut texts[chunk as usize];
+                if slot.is_none() {
+                    *slot = Some(
+                        (0..view.source_count())
+                            .map(|source| Ok(view.source_text(source, field)?.to_lowercase()))
+                            .collect::<anyhow::Result<Vec<String>>>()?,
+                    );
+                }
+                let text = slot
+                    .as_ref()
+                    .and_then(|texts| texts.get(view.source_of(row).ok()? as usize))
+                    .cloned()
+                    .unwrap_or_default();
+                let offset = match key {
+                    GlobalSearchSortKey::Path => view.file_offset(row)?,
+                    _ => 0,
+                };
+                SortValue::Text(text, offset)
+            }
+        };
+        keyed.push((value, (chunk, row)));
+    }
+    if sort.desc {
+        keyed.sort_by(|left, right| right.0.cmp(&left.0));
+    } else {
+        keyed.sort_by(|left, right| left.0.cmp(&right.0));
+    }
+    Ok(Kept::Rows(
+        keyed.into_iter().map(|(_, position)| position).collect(),
+    ))
 }
 
 impl Kept {
@@ -370,7 +525,7 @@ pub fn page(
     };
     let search = SearchChunks::open(&conn, case_dir, image_id, &query.search_id)?;
     drop(conn);
-    let kept = select(&search, query)?;
+    let kept = sorted(&search, select(&search, query)?, query.sort)?;
     let mut readers = readers(&search);
     let items = kept
         .window(&search, query.skip, query.limit)
@@ -397,7 +552,7 @@ pub fn export_rows(
     };
     let search = SearchChunks::open(&conn, case_dir, image_id, &query.search_id)?;
     drop(conn);
-    let kept = select(&search, query)?;
+    let kept = sorted(&search, select(&search, query)?, query.sort)?;
     let mut readers = readers(&search);
     let mut count = 0u64;
     for position in kept.window(&search, 0, u64::MAX) {

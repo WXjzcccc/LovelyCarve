@@ -33,12 +33,14 @@
 //! rows.
 
 mod chunks;
+mod facets;
 mod lifecycle;
 mod query;
 
+pub use facets::facets;
 pub use lifecycle::{
     append_hits, create_running, delete, finish, fold_digests, history_get, history_list,
-    set_source_hashes,
+    set_pinned, set_source_hashes,
 };
 pub use query::{export_rows, page, unhashed_file_sources};
 
@@ -54,7 +56,7 @@ use crate::core::casework::case_paths::{self, EvidenceDb};
 use crate::core::casework::evidence_db::{self, StoreSchema};
 use crate::core::common::error::Failure;
 use crate::core::common::ids::VolumeKey;
-use crate::core::search::keyword::keyword_pattern::{PatternKind, SearchPattern};
+use crate::core::search::keyword::keyword_pattern::SearchPattern;
 
 /// Maximum retained searches per image. Delete older tasks beyond this limit.
 pub const HISTORY_MAX_PER_IMAGE: usize = 20;
@@ -72,7 +74,7 @@ const SCHEMA: StoreSchema = StoreSchema {
     db: EvidenceDb::Search,
     // ASCII "LCSR".
     application_id: 0x4C43_5352,
-    version: 2,
+    version: 3,
     ddl: r#"
         CREATE TABLE global_search_history (
             search_id TEXT PRIMARY KEY,
@@ -84,6 +86,13 @@ const SCHEMA: StoreSchema = StoreSchema {
             search_empty_space INTEGER NOT NULL DEFAULT 0,
             calc_hash INTEGER NOT NULL DEFAULT 0,
             scope_json TEXT NOT NULL DEFAULT '{}',
+            -- The rest of the query, to run the search again as it was (`StoredQuery`).
+            query_json TEXT NOT NULL DEFAULT '{}',
+            -- Equal for searches of the same query: a search that runs through replaces the
+            -- finished, unpinned searches of its key.
+            query_key TEXT NOT NULL DEFAULT '',
+            -- A pinned search is kept whatever the number of searches.
+            pinned INTEGER NOT NULL DEFAULT 0,
             status TEXT NOT NULL DEFAULT 'running',
             error TEXT,
             started_ms INTEGER NOT NULL,
@@ -94,7 +103,8 @@ const SCHEMA: StoreSchema = StoreSchema {
             total_matches INTEGER NOT NULL DEFAULT 0,
             record_count INTEGER NOT NULL DEFAULT 0,
             read_errors INTEGER NOT NULL DEFAULT 0,
-            truncated INTEGER NOT NULL DEFAULT 0
+            truncated INTEGER NOT NULL DEFAULT 0,
+            bytes_scanned INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX global_search_history_by_start ON global_search_history (started_ms DESC);
 
@@ -153,6 +163,13 @@ pub struct GlobalSearchHit {
     pub sha256: String,
     /// `file` | `unallocated` | `diskgap`。
     pub source_kind: String,
+    /// Where the match lies in `context_full`: its first character and its length in characters
+    /// (Unicode scalar values). `None` for hits stored before positions were kept, or when the
+    /// match lies past the stored context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_start: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_chars: Option<u64>,
 }
 
 /// Search metadata used by the history list and task tree.
@@ -184,17 +201,67 @@ pub struct GlobalSearchMeta {
     /// The volumes in scope that had no complete index. Stored with the scope.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unindexed: Vec<VolumeKey>,
-    /// Every pattern of the search, in order. Stored with the scope under `query`; for a search
-    /// of an earlier version, its keywords and regexes.
+    /// Every pattern of the search, in order.
     #[serde(default)]
     pub patterns: Vec<SearchPattern>,
+    /// Hits kept per file and in all, and whether a file keeps its first hit only.
+    pub per_file_cap: u32,
+    pub global_cap: u32,
+    pub stop_after_first: bool,
+    /// How the tree-node scope is shown, in the order of its nodes.
+    #[serde(default)]
+    pub tree_paths: Vec<String>,
+    /// The file conditions of the scope.
+    #[serde(default)]
+    pub file_conditions: GlobalSearchFileConditions,
+    /// Equal for searches of the same query: patterns, encodings, options, scope and limits. A
+    /// search that runs through replaces the finished, unpinned searches of its key; an empty key
+    /// replaces none.
+    #[serde(default)]
+    pub query_key: String,
+    /// A pinned search is kept whatever the number of searches, and a later run of its query does
+    /// not replace it.
+    pub pinned: bool,
+    /// Bytes the search read from its sources; 0 while it runs.
+    pub bytes_scanned: u64,
 }
 
-/// What a search record keeps under `query` in its scope JSON.
-#[derive(Debug, Clone, Default, Deserialize)]
+/// The file conditions of a search's scope.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalSearchFileConditions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_size: Option<u64>,
+}
+
+/// What a search record keeps in `query_json`, beyond its other columns, so the search can run
+/// again as it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredQuery {
-    #[serde(default)]
     patterns: Vec<SearchPattern>,
+    per_file_cap: u32,
+    global_cap: u32,
+    stop_after_first: bool,
+    tree_paths: Vec<String>,
+    files: GlobalSearchFileConditions,
+}
+
+impl StoredQuery {
+    fn of(meta: &GlobalSearchMeta) -> Self {
+        Self {
+            patterns: meta.patterns.clone(),
+            per_file_cap: meta.per_file_cap,
+            global_cap: meta.global_cap,
+            stop_after_first: meta.stop_after_first,
+            tree_paths: meta.tree_paths.clone(),
+            files: meta.file_conditions.clone(),
+        }
+    }
 }
 
 /// Deduplication key for hit paging.
@@ -231,6 +298,95 @@ pub struct GlobalSearchPageQuery {
     pub keyword: Option<String>,
     pub distinct: GlobalSearchDistinct,
     pub after_seq: Option<u64>,
+    pub filter: GlobalSearchHitFilter,
+    pub sort: GlobalSearchHitSort,
+}
+
+/// Narrows pages and exports. Each list keeps the hits with one of its values; an empty list keeps
+/// every hit. The lists hold together: a hit must pass each of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalSearchHitFilter {
+    /// Patterns by text and kind (`keyword` | `regex` | `hex`).
+    #[serde(default)]
+    pub patterns: Vec<GlobalSearchPatternRef>,
+    /// File node ids.
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    /// `file` | `unallocated` | `diskgap`.
+    #[serde(default)]
+    pub source_kinds: Vec<String>,
+    /// Encoding labels; the empty label is raw bytes.
+    #[serde(default)]
+    pub encodings: Vec<String>,
+    /// Volume keys; the empty key is a partition gap.
+    #[serde(default)]
+    pub volumes: Vec<String>,
+}
+
+impl GlobalSearchHitFilter {
+    pub fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+            && self.nodes.is_empty()
+            && self.source_kinds.is_empty()
+            && self.encodings.is_empty()
+            && self.volumes.is_empty()
+    }
+}
+
+/// A pattern as hits name it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GlobalSearchPatternRef {
+    pub pattern: String,
+    pub pattern_kind: String,
+}
+
+/// The order of pages and exports: scan order unless a key is given. Hits with equal keys stay
+/// in scan order, in either direction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalSearchHitSort {
+    #[serde(default)]
+    pub key: Option<GlobalSearchSortKey>,
+    #[serde(default)]
+    pub desc: bool,
+}
+
+/// What hits sort by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlobalSearchSortKey {
+    /// The file name, without case.
+    Name,
+    /// The path, without case, then the offset.
+    Path,
+    Offset,
+    /// The hits of the hit's source.
+    MatchCount,
+}
+
+/// The hit counts of a search by pattern, source kind, encoding and volume.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GlobalSearchFacets {
+    pub search_id: String,
+    pub total: u64,
+    /// Every pattern with stored hits, with them and the files they are in.
+    pub patterns: Vec<GlobalSearchPatternFacet>,
+    pub source_kinds: Vec<GlobalSearchValueFacet>,
+    pub encodings: Vec<GlobalSearchValueFacet>,
+    pub volumes: Vec<GlobalSearchValueFacet>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GlobalSearchPatternFacet {
+    pub pattern: String,
+    pub pattern_kind: String,
+    pub hits: u64,
+    pub files: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GlobalSearchValueFacet {
+    pub value: String,
+    pub hits: u64,
 }
 
 /// `total` is the number of matching rows after filtering and deduplication, independent of page
@@ -266,12 +422,12 @@ fn open_reader(case_dir: &Path, image_id: &str) -> anyhow::Result<Option<Connect
 
 const META_COLUMNS: &str = "search_id, keywords_json, regexes_json, codepages_json,
     match_case, search_deleted, search_empty_space, calc_hash,
-    json_remove(scope_json, '$.unindexed', '$.query'),
+    json_remove(scope_json, '$.unindexed'),
     status, error, started_ms, finished_ms,
     files_total, files_scanned, matched_file_count, total_matches,
     record_count, read_errors, truncated,
     COALESCE(json_extract(scope_json, '$.unindexed'), '[]'),
-    COALESCE(json_extract(scope_json, '$.query'), '{}')";
+    query_json, query_key, pinned, bytes_scanned";
 
 // ── Hit persistence ──
 
@@ -418,26 +574,11 @@ impl HitWriter {
 
 fn meta_from_row(row: &rusqlite::Row<'_>, image_id: &str) -> rusqlite::Result<GlobalSearchMeta> {
     let query: StoredQuery = decode_json_column(row.get::<_, String>(21)?, 21, "query")?;
-    let keywords: Vec<String> = decode_json_column(row.get::<_, String>(1)?, 1, "keywords")?;
-    let regexes: Vec<String> = decode_json_column(row.get::<_, String>(2)?, 2, "regexes")?;
-    let patterns = if query.patterns.is_empty() {
-        keywords
-            .iter()
-            .map(|text| SearchPattern::new(PatternKind::Text, text.as_str()))
-            .chain(
-                regexes
-                    .iter()
-                    .map(|text| SearchPattern::new(PatternKind::Regex, text.as_str())),
-            )
-            .collect()
-    } else {
-        query.patterns
-    };
     Ok(GlobalSearchMeta {
         search_id: row.get(0)?,
         image_id: image_id.to_string(),
-        keywords,
-        regexes,
+        keywords: decode_json_column(row.get::<_, String>(1)?, 1, "keywords")?,
+        regexes: decode_json_column(row.get::<_, String>(2)?, 2, "regexes")?,
         codepages: decode_json_column(row.get::<_, String>(3)?, 3, "codepages")?,
         match_case: row.get(4)?,
         search_deleted: row.get(5)?,
@@ -456,7 +597,15 @@ fn meta_from_row(row: &rusqlite::Row<'_>, image_id: &str) -> rusqlite::Result<Gl
         read_errors: from_sqlite(row.get(18)?),
         truncated: row.get(19)?,
         unindexed: decode_json_column(row.get::<_, String>(20)?, 20, "unindexed volumes")?,
-        patterns,
+        patterns: query.patterns,
+        per_file_cap: query.per_file_cap,
+        global_cap: query.global_cap,
+        stop_after_first: query.stop_after_first,
+        tree_paths: query.tree_paths,
+        file_conditions: query.files,
+        query_key: row.get(22)?,
+        pinned: row.get(23)?,
+        bytes_scanned: from_sqlite(row.get(24)?),
     })
 }
 
@@ -534,6 +683,7 @@ pub fn heal(case_dir: &Path, image_id: &str) {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    use crate::core::search::keyword::keyword_pattern::PatternKind;
 
     pub(crate) fn sample_meta(search_id: &str, status: &str) -> GlobalSearchMeta {
         GlobalSearchMeta {
@@ -563,6 +713,14 @@ pub(crate) mod test_support {
                 SearchPattern::new(PatternKind::Text, "password"),
                 SearchPattern::new(PatternKind::Regex, r"\d{4}"),
             ],
+            per_file_cap: 100,
+            global_cap: 200_000,
+            stop_after_first: false,
+            tree_paths: Vec::new(),
+            file_conditions: GlobalSearchFileConditions::default(),
+            query_key: String::new(),
+            pinned: false,
+            bytes_scanned: 0,
         }
     }
 
@@ -585,6 +743,8 @@ pub(crate) mod test_support {
             md5: String::new(),
             sha256: String::new(),
             source_kind: "file".to_string(),
+            match_start: Some(4),
+            match_chars: Some(8),
         }
     }
 
@@ -596,6 +756,8 @@ pub(crate) mod test_support {
             keyword: None,
             distinct: GlobalSearchDistinct::None,
             after_seq: None,
+            filter: GlobalSearchHitFilter::default(),
+            sort: GlobalSearchHitSort::default(),
         }
     }
 }
