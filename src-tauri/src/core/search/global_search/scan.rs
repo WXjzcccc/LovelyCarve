@@ -231,16 +231,18 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
         loop {
             let flush_due = match rx.recv_timeout(FLUSH_THROTTLE) {
                 Ok(outcome) => {
+                    // What one read found counts for every name of the node.
+                    let names = outcome.chunk.sources[outcome.source_idx].names();
                     if outcome.read_error {
-                        read_errors += 1;
+                        read_errors += names;
                     }
                     if outcome.hit_count > 0 || !outcome.records.is_empty() {
                         let source = (Arc::as_ptr(&outcome.chunk), outcome.source_idx);
                         if matched_source_set.insert(source) {
-                            matched_file_count += 1;
+                            matched_file_count += names;
                             matched_sources.push((outcome.chunk, outcome.source_idx));
                         }
-                        total_matches += outcome.hit_count;
+                        total_matches += outcome.hit_count * names;
                         for mut record in outcome.records {
                             record.hit_seq = next_ordinal;
                             next_ordinal += 1;
@@ -374,8 +376,8 @@ fn plan_sources(
     let guard = hole_guard(params.matchers);
     let mut session = FsSession::new(params.image);
     let mut queue_chunk = |sources: Vec<ScanSource>| {
-        pool.files_total
-            .fetch_add(sources.len() as u64, Ordering::Relaxed);
+        let files: u64 = sources.iter().map(ScanSource::names).sum();
+        pool.files_total.fetch_add(files, Ordering::Relaxed);
         let chunk = plan_chunk(&mut session, sources, params.options, layout, guard);
         pool.files_done
             .fetch_add(chunk.unscanned_sources, Ordering::Relaxed);

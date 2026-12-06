@@ -511,6 +511,139 @@ fn tree_scope_resolves_on_the_volume_that_holds_the_node() {
 }
 
 #[test]
+fn a_hard_linked_file_is_read_once_and_hit_under_every_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let case_dir = dir.path().join("case");
+    let shared: &[u8] = b"one password and another password";
+    let single: &[u8] = b"no hit here";
+    let (image, nodes) = folder_image(
+        dir.path(),
+        &[("shared.txt", shared), ("single.txt", single)],
+    );
+    let mut case = case_with_evidence(&case_dir, "image-1");
+    // Two rows carry the node of `shared.txt`: the names of one file.
+    publish_volume(
+        &mut case,
+        "image-1",
+        "part:0",
+        "2026-01-01T00:00:00.000Z",
+        &[
+            entry("part:0", "dir-a", "a", NodeKind::Dir, "/a"),
+            entry(
+                "dir-a",
+                &nodes[0],
+                "first.txt",
+                NodeKind::File,
+                "/a/first.txt",
+            ),
+            entry("part:0", "dir-b", "b", NodeKind::Dir, "/b"),
+            entry(
+                "dir-b",
+                &nodes[0],
+                "second.txt",
+                NodeKind::File,
+                "/b/second.txt",
+            ),
+            entry(
+                "part:0",
+                &nodes[1],
+                "single.txt",
+                NodeKind::File,
+                "/single.txt",
+            ),
+        ],
+    );
+    let search = |search_id: &str, tree_nodes: &[&str]| {
+        let options = GlobalSearchOptions {
+            search_empty_space: false,
+            ..keyword_options(GlobalSearchScope {
+                tree_nodes: tree_nodes.iter().map(ToString::to_string).collect(),
+                ..GlobalSearchScope::default()
+            })
+        };
+        let matchers = matchers_for(&options);
+        let summary = run_global_search(&GlobalSearchParams {
+            image: &image,
+            case_dir: &case_dir,
+            image_id: "image-1",
+            search_id,
+            options: &options,
+            patterns: &patterns_of(&options),
+            matchers: &matchers,
+            cancel_flag: &CancellationToken::new(),
+            on_progress: &|_: &ScanProgress| {},
+            tuning: ScanTuning::default(),
+        })
+        .expect("search");
+        let stored =
+            global_search_store::page(&case_dir, "image-1", &page_query(search_id)).expect("page");
+        let mut hits: Vec<(String, String, u64, String)> = stored
+            .items
+            .iter()
+            .map(|hit| {
+                (
+                    hit.file_path.clone(),
+                    hit.file_name.clone(),
+                    hit.file_offset,
+                    hit.node_id.clone(),
+                )
+            })
+            .collect();
+        hits.sort();
+        let digests: HashSet<String> = stored.items.into_iter().map(|hit| hit.md5).collect();
+        (summary, hits, digests)
+    };
+    let hit = |path: &str, name: &str, offset: u64| {
+        (path.to_string(), name.to_string(), offset, nodes[0].clone())
+    };
+
+    let (summary, hits, digests) = search("whole", &[]);
+    assert_eq!(
+        (
+            summary.files_total,
+            summary.files_scanned,
+            summary.matched_file_count,
+            summary.total_matches,
+            summary.record_count,
+            summary.read_errors,
+        ),
+        (3, 3, 2, 4, 4, 0)
+    );
+    // Each file's bytes went through the matcher once.
+    assert_eq!(summary.bytes_scanned, (shared.len() + single.len()) as u64);
+    assert_eq!(
+        hits,
+        [
+            hit("part:0:/a/first.txt", "first.txt", 4),
+            hit("part:0:/a/first.txt", "first.txt", 25),
+            hit("part:0:/b/second.txt", "second.txt", 4),
+            hit("part:0:/b/second.txt", "second.txt", 25),
+        ]
+    );
+    // One digest, of the one file, on the hits of both names.
+    assert_eq!(digests.len(), 1);
+    assert!(digests.iter().all(|md5| md5.len() == 32), "{digests:?}");
+
+    // A scope that holds one of the names finds the file under that name.
+    let (summary, hits, _) = search("below-b", &["dir-b"]);
+    assert_eq!(
+        (
+            summary.files_total,
+            summary.matched_file_count,
+            summary.total_matches
+        ),
+        (1, 1, 2)
+    );
+    assert_eq!(
+        hits,
+        [
+            hit("part:0:/b/second.txt", "second.txt", 4),
+            hit("part:0:/b/second.txt", "second.txt", 25),
+        ]
+    );
+}
+
+#[test]
 fn a_logical_volume_is_scanned_once_through_its_partition_index() {
     let dir = tempfile::tempdir().expect("tempdir");
     let image = planted_image(dir.path(), &[]);

@@ -14,7 +14,9 @@ impl<'a> NtfsVolume<'a> {
     /// Scans every MFT slot once and returns one [`NtfsTreeEdge`] per
     /// `$FILE_NAME` of every readable record — in-use and deleted alike —
     /// plus every surfaced named ADS ([`NtfsAdsStream`]) of every in-use file,
-    /// both in record order. This is the bulk primitive behind a fast
+    /// both in record order. The attributes an in-use file keeps in further
+    /// records count once, for its base record (see
+    /// [`Self::collect_record_edges`]). This is the bulk primitive behind a fast
     /// whole-volume snapshot: the caller rebuilds the directory tree in memory
     /// from the parent references (see
     /// `core::catalog::snapshot::volume_snapshot`) instead of re-opening the
@@ -92,6 +94,13 @@ impl<'a> NtfsVolume<'a> {
     /// surfaced named ADS of an in-use file. Unreadable attributes and the `.`
     /// self-entry are skipped silently so one bad slot never aborts a
     /// whole-volume scan.
+    ///
+    /// A record in use that continues another one adds nothing. It holds the
+    /// attributes that did not fit into its base record (the names of a file
+    /// with many hard links, the rest of a long run list), and the base
+    /// record reaches them through its attribute list: the names are that
+    /// file's, and the record itself is no file. A deleted one may be all
+    /// that is left of its file's names and is kept.
     pub(super) fn collect_record_edges(
         &self,
         fs: &mut PartitionReader<'_>,
@@ -101,6 +110,10 @@ impl<'a> NtfsVolume<'a> {
     ) {
         let record_number = file.file_record_number();
         let deleted = !file.flags().contains(NtfsFileFlags::IN_USE);
+        let base = file.base_file_reference();
+        if !deleted && (base.file_record_number(), base.sequence_number()) != (0, 0) {
+            return;
+        }
         let is_directory = file.is_directory();
         let link_target = match super::reparse::read_link(file, fs) {
             Ok(target) => target,

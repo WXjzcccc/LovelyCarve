@@ -177,6 +177,8 @@ PR 由 `Windows tests`（`windows-tests.yml`）在 `windows-2025` 上执行 `jus
 just run-example-fast benchmark_volume_index --image <image-path>
 just run-example-fast benchmark_volume_index --entries 1000000
 just run-example-fast profile_walk <image-path> <volume-key>
+just run-example-fast bench_global_search <image-path> <work-dir> --keys <keyword> --result-digest
+just run-example-fast profile_search <image-path> <work-dir> --keys <keyword>
 just run-example-fast probe_partitions <image-path>
 just run-example probe_carve <image-path>
 ```

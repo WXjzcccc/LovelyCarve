@@ -485,7 +485,7 @@ fn push_scan(
             // The stream buffer need not be larger than the source: nearly
             // every file is small, and the filesystem sizes its buffer by
             // this.
-            let slab = usize::try_from(source.size_bytes)
+            let slab = usize::try_from(source.scan_bytes())
                 .unwrap_or(usize::MAX)
                 .saturating_add(1)
                 .min(chunk);

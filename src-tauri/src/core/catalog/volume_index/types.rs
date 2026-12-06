@@ -213,6 +213,16 @@ pub struct IndexedFile<'a> {
     pub deleted: bool,
 }
 
+/// Another name of a file that is read once: a row carrying the node id of
+/// the row the file is handed over with (a hard link).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileAlias {
+    pub name: String,
+    pub size: u64,
+    /// The row's path within the volume.
+    pub path: String,
+}
+
 /// The files of one index a search is limited to: everything below the named
 /// directories, and the named files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

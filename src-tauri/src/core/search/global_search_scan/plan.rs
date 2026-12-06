@@ -79,8 +79,8 @@ pub(crate) struct PlanChunk {
     /// Half-open ranges `[start, end)` of neighbouring items, each claimed by
     /// one worker.
     pub(super) batches: Vec<(usize, usize)>,
-    /// Sources with nothing to scan (empty, or zero ranges only): not read,
-    /// but counted as done.
+    /// Files with nothing to scan (empty, or zero ranges only), each name of
+    /// a source counted: not read, but counted as done.
     pub unscanned_sources: u64,
 }
 
@@ -122,7 +122,7 @@ pub(crate) fn plan_chunk(
     plan_chunk_with(session, sources, options, layout, &mut |session, source| {
         let guard = hole_guard?;
         match session.data_ranges(source.read_id()) {
-            Ok(ranges) => ranges.map(|ranges| keep_ranges(&ranges, source.size_bytes, guard)),
+            Ok(ranges) => ranges.map(|ranges| keep_ranges(&ranges, source.scan_bytes(), guard)),
             Err(err) => {
                 tracing::debug!(
                     "global_search data-range probe failed node={}: {err:#}",
@@ -152,12 +152,13 @@ pub(super) fn plan_chunk_with(
     let mut items = Vec::with_capacity(sources.len());
     let mut unscanned_sources = 0u64;
     for (source_idx, source) in sources.iter().enumerate() {
-        if source.size_bytes == 0 {
-            unscanned_sources += 1;
+        let size = source.scan_bytes();
+        if size == 0 {
+            unscanned_sources += source.names();
             continue;
         }
         let split = !options.stop_after_first
-            && source.size_bytes >= segment_bytes.saturating_mul(2)
+            && size >= segment_bytes.saturating_mul(2)
             && supports_ranged_reads(session, source);
         if !split {
             items.push(WorkItem {
@@ -166,7 +167,7 @@ pub(super) fn plan_chunk_with(
             });
             continue;
         }
-        let ranges = ranges_of(session, source).unwrap_or_else(|| vec![(0, source.size_bytes)]);
+        let ranges = ranges_of(session, source).unwrap_or_else(|| vec![(0, size)]);
         let segments: Vec<(u64, u64)> = ranges
             .into_iter()
             .flat_map(|(start, len)| {
@@ -177,7 +178,7 @@ pub(super) fn plan_chunk_with(
             })
             .collect();
         if segments.is_empty() {
-            unscanned_sources += 1;
+            unscanned_sources += source.names();
             continue;
         }
         let shared = Arc::new(SplitSourceState {
@@ -238,7 +239,7 @@ pub(super) fn batch_ranges(work: &[WorkItem], sources: &[ScanSource]) -> Vec<(us
         let len = item
             .segment
             .as_ref()
-            .map_or(sources[item.source_idx].size_bytes, |segment| segment.len);
+            .map_or(sources[item.source_idx].scan_bytes(), |segment| segment.len);
         let full = index > start
             && (index - start >= BATCH_MAX_ITEMS || bytes.saturating_add(len) > BATCH_MAX_BYTES);
         if full {

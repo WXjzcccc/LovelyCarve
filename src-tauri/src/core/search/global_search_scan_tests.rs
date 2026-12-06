@@ -199,6 +199,7 @@ fn image_span(start: u64, len: u64) -> ScanSource {
         path: format!("gap {start}"),
         volume_key: String::new(),
         source_kind: "diskgap",
+        other_names: Vec::new(),
     }
 }
 
@@ -358,6 +359,7 @@ fn streamed_sources_report_the_same_hits_as_in_place_reads() {
         path: "/data.bin".to_string(),
         volume_key: String::new(),
         source_kind: "file",
+        other_names: Vec::new(),
     }];
     for chunk_bytes in [8 * 1024 * 1024, 4096, 97, 37] {
         let layout = ScanLayout {
@@ -456,6 +458,7 @@ fn regex_hits_do_not_depend_on_windows_segments_or_streaming() {
         path: "/data.bin".to_string(),
         volume_key: String::new(),
         source_kind: "file",
+        other_names: Vec::new(),
     }];
     for chunk_bytes in [4096, 333] {
         let layout = ScanLayout {
@@ -965,6 +968,7 @@ fn unseekable_sources_are_not_split() {
         path: "/big.bin".to_string(),
         volume_key: String::new(),
         source_kind: "file",
+        other_names: Vec::new(),
     }];
     let layout = ScanLayout {
         chunk_bytes: 4096,
@@ -995,6 +999,7 @@ fn files_without_a_data_stream_scan_as_empty_not_as_read_errors() {
         path: format!("/record {record}"),
         volume_key: format!("part:{partition_id}"),
         source_kind: "file",
+        other_names: Vec::new(),
     };
     // MFT record 9 is $Secure: its named $SDS stream and indexes, no unnamed $DATA.
     let secure = source(9);
@@ -1033,6 +1038,7 @@ fn batches_group_neighbours_and_isolate_large_units() {
         path: format!("/{name}"),
         volume_key: String::new(),
         source_kind: "file",
+        other_names: Vec::new(),
     };
     // 70 small files, one of 5 MiB, then 3 more small ones.
     let mut sources: Vec<ScanSource> = (0..70)

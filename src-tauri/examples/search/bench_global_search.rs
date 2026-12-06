@@ -24,13 +24,18 @@
 //!   --readers N          reads to keep in flight (default: the engine's target);
 //!                        equal to --workers, every worker scans all the time
 //! --rebuild            Discard cached indexes and rebuild them
-//!   --explain            time the listing of scannable files and print its first rows
+//!   --explain            time the listing of scannable files, print its first rows and sum up
+//!                        what a whole-volume search reads (the other names of hard-linked
+//!                        files, deleted files, named data streams, sizes, the largest sources)
 //! --check-context      Read back each hit after scanning and compare the reconstructed context
 //!                      with the saved context. Decode the hit interval and verify the pattern
 //!                      matches at the recorded byte offset.
 //! --result-digest      Print the canonical SHA-256 of all results, ignoring scheduling-dependent
 //!                      hit_seq. This lets us compare hits, encodings, context, and per-file counts.
 //!                      `digest0` leaves out the match positions, as builds before them wrote.
+//!   --dump-hits FILE     write one sorted line per result (path, offset, length, encoding,
+//!                        pattern, hit count, size, context digest, node id) for a text diff
+//!                        of two runs whose digests differ
 //! --time-queries N     Time what the results page asks of a finished search, N times each:
 //!                      pages (sorted, filtered, the files view, the last page), facets and a
 //!                      full export
@@ -67,7 +72,7 @@ use lovelycarve_lib::core::filesystem::tree::fs_tree::FsSession;
 use lovelycarve_lib::core::search::global_search::{
     self, GlobalSearchOptions, GlobalSearchParams, GlobalSearchScope, ScanTuning,
 };
-use lovelycarve_lib::core::search::global_search_store;
+use lovelycarve_lib::core::search::global_search_store::{self, GlobalSearchHit};
 use lovelycarve_lib::core::search::keyword::keyword_pattern::{
     normalize_patterns, PatternKind, SearchPattern,
 };
@@ -99,6 +104,7 @@ struct Args {
     verify: usize,
     check_context: bool,
     result_digest: bool,
+    dump_hits: Option<PathBuf>,
     workers: Option<usize>,
     readers: Option<usize>,
     verify_max_bytes: u64,
@@ -140,6 +146,7 @@ fn parse_args() -> anyhow::Result<Args> {
         verify: 0,
         check_context: false,
         result_digest: false,
+        dump_hits: None,
         workers: None,
         readers: None,
         verify_max_bytes: u64::MAX,
@@ -168,6 +175,7 @@ fn parse_args() -> anyhow::Result<Args> {
             "--verify" => args.verify = value("--verify")?.parse()?,
             "--check-context" => args.check_context = true,
             "--result-digest" => args.result_digest = true,
+            "--dump-hits" => args.dump_hits = Some(PathBuf::from(value("--dump-hits")?)),
             "--workers" => args.workers = Some(value("--workers")?.parse()?),
             "--readers" => args.readers = Some(value("--readers")?.parse()?),
             "--verify-max-mib" => {
@@ -306,30 +314,115 @@ fn ensure_index(
     Ok(())
 }
 
+/// Rows and their bytes.
+#[derive(Default, Clone, Copy)]
+struct Tally {
+    rows: u64,
+    bytes: u64,
+}
+
+impl Tally {
+    fn add(&mut self, size: u64) {
+        self.rows += 1;
+        self.bytes += size;
+    }
+}
+
+impl std::fmt::Display for Tally {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} rows, {:.2} GiB",
+            self.rows,
+            self.bytes as f64 / 1_073_741_824.0
+        )
+    }
+}
+
 /// Times the listing of each volume's scannable files (what the engine's
-/// `resolve_sources` reads) and prints its first rows: the order of the rows
-/// decides how local the reads of a scan are.
+/// `resolve_sources` reads), prints its first rows (the order of the rows
+/// decides how local the reads of a scan are) and sums up what a search of
+/// the whole volume reads: the rows that name a node an earlier row named
+/// (the other names of a hard-linked file), deleted files, named data
+/// streams, the sizes and the largest sources.
 fn explain_sources(volumes: &[IndexedVolume]) -> anyhow::Result<()> {
+    const SIZE_CLASSES: [(&str, u64); 5] = [
+        ("under 1 KiB", 1 << 10),
+        ("under 64 KiB", 64 << 10),
+        ("under 1 MiB", 1 << 20),
+        ("under 32 MiB", 32 << 20),
+        ("32 MiB and more", u64::MAX),
+    ];
+    let wof_stream = format!(":{}", hex::encode("WofCompressedData"));
     for volume in volumes {
         let index = volume_index::open(&volume.index)?;
         let started = Instant::now();
-        let mut rows = 0usize;
         let mut first: Vec<(String, String)> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut largest: Vec<(u64, String, String)> = Vec::new();
+        let (mut all, mut repeated, mut deleted) =
+            (Tally::default(), Tally::default(), Tally::default());
+        let (mut streams, mut wof_streams, mut wof_repeated) =
+            (Tally::default(), Tally::default(), Tally::default());
+        let mut classes = [Tally::default(); SIZE_CLASSES.len()];
         // The visitor never breaks, so every file is seen.
         let _complete = volume_index::visit_files(&index, None, None, &mut |file| {
             if first.len() < 8 {
                 first.push((file.nid.to_string(), file.path.to_string()));
             }
-            rows += 1;
+            all.add(file.size);
+            let named_before = !seen.insert(file.nid.to_string());
+            if named_before {
+                repeated.add(file.size);
+            }
+            if file.deleted {
+                deleted.add(file.size);
+            }
+            if file.nid.starts_with("ntfs-ads:") {
+                streams.add(file.size);
+                if file.nid.ends_with(&wof_stream) {
+                    wof_streams.add(file.size);
+                    if named_before {
+                        wof_repeated.add(file.size);
+                    }
+                }
+            }
+            let class = SIZE_CLASSES
+                .iter()
+                .position(|&(_, below)| file.size < below)
+                .unwrap_or(SIZE_CLASSES.len() - 1);
+            classes[class].add(file.size);
+            if largest.len() < 8 || largest.last().is_some_and(|last| file.size > last.0) {
+                largest.push((file.size, file.nid.to_string(), file.path.to_string()));
+                largest.sort_by(|left, right| right.0.cmp(&left.0));
+                largest.truncate(8);
+            }
             Ok(ControlFlow::Continue(()))
         })?;
         println!(
-            "explain: {} {rows} rows in {:.2}s; first rows:",
+            "explain: {} {all} in {:.2}s",
             volume.volume_key,
             started.elapsed().as_secs_f64()
         );
+        println!("  node ids named before:  {repeated}");
+        println!("  deleted:                {deleted}");
+        println!(
+            "  named data streams:     {streams} (WofCompressedData: {wof_streams}, of them \
+             named before: {wof_repeated})"
+        );
+        for ((label, _), tally) in SIZE_CLASSES.iter().zip(&classes) {
+            println!("  {label:<22}  {tally}");
+        }
+        println!("  largest:");
+        for (size, nid, path) in &largest {
+            println!(
+                "    {:>10.1} MiB  {nid}  {path}",
+                *size as f64 / 1_048_576.0
+            );
+        }
+        println!("  first rows:");
         for (nid, path) in &first {
-            println!("  {nid}  {path}");
+            println!("    {nid}  {path}");
         }
     }
     Ok(())
@@ -546,12 +639,10 @@ fn check_contexts(
     Ok(())
 }
 
-fn result_digest(case_dir: &Path, search_id: &str) -> anyhow::Result<()> {
+/// Every stored record of a search, in the order the store pages them.
+fn stored_records(case_dir: &Path, search_id: &str) -> anyhow::Result<Vec<GlobalSearchHit>> {
     use global_search_store::{GlobalSearchDistinct, GlobalSearchPageQuery};
-    use sha2::Digest as _;
-
     let mut records = Vec::new();
-    let mut base_records = Vec::new();
     let mut after_seq = None;
     loop {
         let page = global_search_store::page(
@@ -569,17 +660,55 @@ fn result_digest(case_dir: &Path, search_id: &str) -> anyhow::Result<()> {
             },
         )?;
         let Some(last) = page.items.last() else {
-            break;
+            return Ok(records);
         };
         after_seq = Some(last.hit_seq);
-        for mut record in page.items {
-            record.hit_seq = 0;
-            records.push(serde_json::to_vec(&record)?);
-            // Builds before match positions serialized the rest alike.
-            record.match_start = None;
-            record.match_chars = None;
-            base_records.push(serde_json::to_vec(&record)?);
-        }
+        records.extend(page.items);
+    }
+}
+
+/// Writes one line per record, sorted, for comparing two runs with a text
+/// diff: path, offset, length, encoding, pattern, the file's hit count and
+/// size and a digest of the context, and last the node id, so that runs over
+/// indexes that name the nodes differently compare without it.
+fn dump_hits(stored: &[GlobalSearchHit], path: &Path) -> anyhow::Result<()> {
+    use sha2::Digest as _;
+    let mut lines: Vec<String> = stored
+        .iter()
+        .map(|hit| {
+            let context = hex::encode(&sha2::Sha256::digest(hit.context_full.as_bytes())[..6]);
+            format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{context}\t{}",
+                hit.file_path,
+                hit.file_offset,
+                hit.match_len,
+                hit.encoding,
+                hit.pattern_kind,
+                hit.pattern,
+                hit.match_count,
+                hit.file_size,
+                hit.node_id
+            )
+        })
+        .collect();
+    lines.sort();
+    std::fs::write(path, lines.join("\n") + "\n")
+        .with_context(|| format!("write {}", path.display()))
+}
+
+fn result_digest(stored: &[GlobalSearchHit]) -> anyhow::Result<()> {
+    use sha2::Digest as _;
+
+    let mut records = Vec::new();
+    let mut base_records = Vec::new();
+    for record in stored {
+        let mut record = record.clone();
+        record.hit_seq = 0;
+        records.push(serde_json::to_vec(&record)?);
+        // Builds before match positions serialized the rest alike.
+        record.match_start = None;
+        record.match_chars = None;
+        base_records.push(serde_json::to_vec(&record)?);
     }
     let digest = |records: &mut Vec<Vec<u8>>| {
         records.sort();
@@ -868,8 +997,14 @@ fn main() -> anyhow::Result<()> {
         if args.check_context {
             check_contexts(&image, &case_dir, &search_id)?;
         }
-        if args.result_digest {
-            result_digest(&case_dir, &search_id)?;
+        if args.result_digest || args.dump_hits.is_some() {
+            let stored = stored_records(&case_dir, &search_id)?;
+            if args.result_digest {
+                result_digest(&stored)?;
+            }
+            if let Some(path) = &args.dump_hits {
+                dump_hits(&stored, path)?;
+            }
         }
         if args.time_queries > 0 {
             let keyword = args

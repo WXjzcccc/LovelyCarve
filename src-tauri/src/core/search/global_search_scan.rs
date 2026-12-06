@@ -15,6 +15,11 @@
 //!   [`Throttle`] admits as many workers as keeps the number of them that
 //!   wait near a target: about a dozen when the scan mostly reads, all of
 //!   them when it mostly computes.
+//! - **A node is read once.** The rows of an index that carry one node id are
+//!   the names of one hard-linked file; on a Windows system volume that is
+//!   most of `WinSxS` and what it links into `System32`. They arrive as one
+//!   [`ScanSource`] with its other names: a worker reads the file once and
+//!   every name gets the hits, as if each had been read.
 //! - **The per-file cap follows file order.** The hits of a window are sorted
 //!   by offset before they count towards the cap; each segment of a large
 //!   source keeps its first N, and the last segment to finish merges them by
@@ -100,11 +105,39 @@ pub(crate) struct ScanSource {
     pub volume_key: String,
     /// `file`, `unallocated` or `diskgap`.
     pub source_kind: &'static str,
+    /// The other names the scope has for the node (hard links). The node is
+    /// read once, and what the read finds counts for every name: each gets
+    /// the hits, and each counts as a file scanned, matched or unreadable.
+    pub other_names: Vec<SourceName>,
+}
+
+/// Another name of a [`ScanSource`]'s node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SourceName {
+    pub name: String,
+    pub size_bytes: u64,
+    pub path: String,
 }
 
 impl ScanSource {
     pub(crate) fn read_id(&self) -> &str {
         self.read_id.as_deref().unwrap_or(&self.node_id)
+    }
+
+    /// How many files of the scope the source stands for: one per name.
+    pub(crate) fn names(&self) -> u64 {
+        1 + self.other_names.len() as u64
+    }
+
+    /// The size the scan is planned by: the largest any name gives. The names
+    /// of a node share its content, but an index row may carry a size of its
+    /// own (the one cached in an NTFS `$FILE_NAME`), and a node is read as
+    /// long as one of them says it holds bytes.
+    pub(crate) fn scan_bytes(&self) -> u64 {
+        self.other_names
+            .iter()
+            .map(|name| name.size_bytes)
+            .fold(self.size_bytes, u64::max)
     }
 }
 
@@ -292,7 +325,7 @@ fn scan_work_item(
     }
     let source = &chunk.sources[item.source_idx];
     if item.segment.as_ref().is_none_or(|segment| segment.first) {
-        scratch.stats.files += 1;
+        scratch.stats.files += source.names();
     }
     let scan = scan_item(session, scratch, pool, source, item.segment.as_ref());
     let has_hits = scan.hit_count > 0;

@@ -14,9 +14,9 @@ use super::{
     category_summary, child_counts, children, children_page, finish_index, flat_ext_counts,
     flat_page, identity_of, indexed_page, meta, node_id_for_meta_addr, node_row, node_row_by_path,
     node_with_parent, parent_key, push_entry, query_files, row_count, select_files,
-    subtree_has_file, subtree_has_files, verify, visit_files, visit_rows, ChildCounts, FileFilter,
-    FileHit, FileScope, FlatExtCounts, FlatIndexPage, FlatPageQuery, IndexReader, NodePage,
-    NodeRow,
+    subtree_has_file, subtree_has_files, verify, visit_files, visit_files_once, visit_rows,
+    ChildCounts, FileAlias, FileFilter, FileHit, FileScope, FlatExtCounts, FlatIndexPage,
+    FlatPageQuery, IndexReader, IndexedFile, NodePage, NodeRow,
 };
 use crate::core::catalog::directory_query::{self, DirectoryQuery};
 use crate::core::catalog::flat_query::{
@@ -1591,6 +1591,164 @@ fn file_conditions_of_a_search_keep_what_the_file_query_keeps() {
         }
     }
     assert!(matched > 500, "{matched} files kept");
+}
+
+/// `entries` with further names for every seventh file a search reads: rows
+/// in other directories that carry the node of that file, some of them
+/// deleted.
+fn with_hard_links(mut entries: Vec<SnapshotEntry>, seed: u64) -> Vec<SnapshotEntry> {
+    let mut sequence = Sequence(seed);
+    let directories: Vec<(String, String)> = entries
+        .iter()
+        .filter(|entry| entry.node.kind == NodeKind::Dir && !entry.node.deleted)
+        .map(|entry| (entry.node.id.clone(), entry.path.clone()))
+        .collect();
+    let linked: Vec<SnapshotEntry> = entries
+        .iter()
+        .filter(|entry| is_searched(entry))
+        .step_by(7)
+        .cloned()
+        .collect();
+    for (number, file) in linked.into_iter().enumerate() {
+        for copy in 0..1 + sequence.below(2) {
+            let (parent, parent_path) = &directories[sequence.below(directories.len())];
+            let name = format!("link {number}-{copy}.txt");
+            let mut link = file.clone();
+            link.parent.clone_from(parent);
+            link.path = format!("{parent_path}/{name}");
+            link.node.parent_id = Some(parent.clone());
+            link.node.name = name;
+            link.node.deleted = sequence.one_in(4);
+            entries.push(link);
+        }
+    }
+    entries
+}
+
+#[test]
+fn a_file_with_several_names_is_handed_over_once_with_all_of_them() {
+    let volume = volume(with_hard_links(random_volume(0x11A5, 40, 700), 0x7E57));
+    let index = &volume.index;
+    let directories: Vec<&SnapshotEntry> = volume
+        .entries
+        .iter()
+        .filter(|entry| entry.node.kind == NodeKind::Dir && !entry.node.deleted)
+        .collect();
+    let files: Vec<&SnapshotEntry> = volume
+        .entries
+        .iter()
+        .filter(|entry| is_searched(entry))
+        .collect();
+    let scopes = [
+        None,
+        Some(FileScope {
+            directories: vec![
+                directories[0].node.id.clone(),
+                directories[directories.len() / 2].node.id.clone(),
+            ],
+            files: HashSet::new(),
+        }),
+        Some(FileScope {
+            directories: vec![directories[1].node.id.clone()],
+            files: files
+                .iter()
+                .step_by(5)
+                .map(|entry| entry.node.id.clone())
+                .collect(),
+        }),
+    ];
+    let texts = FileFilter {
+        extensions: vec!["txt".to_string()],
+        limit: 10_000,
+        ..Default::default()
+    };
+    let texts = select_files(index, &texts.normalized()).expect("select");
+    let every = |_: &IndexedFile<'_>| true;
+    let live = |file: &IndexedFile<'_>| !file.deleted;
+    let seen_of = |file: IndexedFile<'_>| -> FileSeen {
+        (
+            file.nid.to_string(),
+            file.name.to_string(),
+            file.size,
+            file.path.to_string(),
+            file.deleted,
+        )
+    };
+    let (mut handed, mut shared) = (0, 0);
+    for scope in &scopes {
+        for selection in [None, Some(&texts)] {
+            for keep in [&every as &dyn Fn(&IndexedFile<'_>) -> bool, &live] {
+                // The rows a walk of every file keeps, by node id, in the
+                // order the ids first come.
+                let mut order: Vec<String> = Vec::new();
+                let mut rows: HashMap<String, Vec<FileSeen>> = HashMap::new();
+                let flow = visit_files(index, scope.as_ref(), selection, &mut |file| {
+                    if keep(&file) {
+                        let named = rows.entry(file.nid.to_string()).or_default();
+                        if named.is_empty() {
+                            order.push(file.nid.to_string());
+                        }
+                        named.push(seen_of(file));
+                    }
+                    Ok(ControlFlow::Continue(()))
+                })
+                .expect("visit files");
+                assert_eq!(flow, ControlFlow::Continue(()));
+                let expected: Vec<(FileSeen, Vec<FileAlias>)> = order
+                    .iter()
+                    .map(|nid| {
+                        let named = &rows[nid];
+                        let aliases = named[1..]
+                            .iter()
+                            .map(|(_, name, size, path, _)| FileAlias {
+                                name: name.clone(),
+                                size: *size,
+                                path: path.clone(),
+                            })
+                            .collect();
+                        (named[0].clone(), aliases)
+                    })
+                    .collect();
+
+                let mut seen = Vec::new();
+                let flow = visit_files_once(
+                    index,
+                    scope.as_ref(),
+                    selection,
+                    keep,
+                    &mut |file, aliases| {
+                        seen.push((seen_of(file), aliases));
+                        Ok(ControlFlow::Continue(()))
+                    },
+                )
+                .expect("visit files once");
+                assert_eq!(flow, ControlFlow::Continue(()));
+                handed += expected.len();
+                shared += expected
+                    .iter()
+                    .filter(|(_, aliases)| !aliases.is_empty())
+                    .count();
+                assert_eq!(seen, expected, "{scope:?}");
+            }
+        }
+    }
+    assert!(
+        handed > 1500 && shared > 100,
+        "{handed} files, {shared} of them with several names"
+    );
+
+    // A visitor that has seen enough stops the walk.
+    let mut seen = 0;
+    let flow = visit_files_once(index, None, None, &every, &mut |_, _| {
+        seen += 1;
+        Ok(if seen == 3 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })
+    .expect("visit files once");
+    assert_eq!((flow, seen), (ControlFlow::Break(()), 3));
 }
 
 #[test]

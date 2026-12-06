@@ -164,6 +164,85 @@ fn a_scan_reports_what_its_threads_could_not_read() {
 }
 
 #[test]
+fn names_kept_in_a_further_record_count_for_the_base_record_only() {
+    let mut bytes = image();
+    // A file with two names whose second name and content did not fit into
+    // its record: the attribute list sends the reader on to record 17.
+    let numbered = |mut attribute: Vec<u8>, instance: u16| {
+        attribute[14..16].copy_from_slice(&instance.to_le_bytes());
+        attribute
+    };
+    let mut entries = Vec::new();
+    for (kind, number, instance, name) in [
+        (0x30u32, 16u64, 1u16, ""),
+        (0x30, 17, 2, ""),
+        (0x80, 17, 3, ""),
+        (0x80, 17, 4, "extra"),
+    ] {
+        let mut entry = list_entry(number, 0, instance, name);
+        entry[..4].copy_from_slice(&kind.to_le_bytes());
+        entries.extend(entry);
+    }
+    record(
+        &mut bytes,
+        16,
+        &[
+            resident(0x20, &entries),
+            numbered(filename("first.txt", 1), 1),
+        ],
+    );
+    record(
+        &mut bytes,
+        17,
+        &[
+            numbered(filename("second.txt", 1), 2),
+            numbered(resident(0x80, b"shared"), 3),
+            numbered(named_resident(0x80, "extra", b"stream"), 4),
+        ],
+    );
+    let base_reference = MFT + 17 * 1024 + 32;
+    bytes[base_reference..base_reference + 8].copy_from_slice(&(16u64 | (1 << 48)).to_le_bytes());
+    let scan = |bytes: &[u8]| {
+        let (_file, image) = open_image(bytes);
+        let volume = NtfsVolume::open(&image, &image.partitions[0]).unwrap();
+        let cancel = CancellationToken::new();
+        let (edges, streams, _) = volume
+            .scan_tree_edges(usize::MAX, &cancel, &mut |_| {})
+            .unwrap();
+        let edges: Vec<_> = edges
+            .into_iter()
+            .map(|edge| (edge.record_number, edge.name, edge.size, edge.deleted))
+            .collect();
+        let streams: Vec<_> = streams
+            .into_iter()
+            .map(|stream| (stream.record_number, stream.name))
+            .collect();
+        (edges, streams)
+    };
+
+    let (edges, streams) = scan(&bytes);
+    assert_eq!(
+        edges,
+        [
+            (16, "first.txt".to_string(), 6, false),
+            (16, "second.txt".to_string(), 6, false),
+        ]
+    );
+    assert_eq!(streams, [(16, "extra".to_string())]);
+
+    // Deleted, the further record still gives the name it holds.
+    for number in [16, 17] {
+        bytes[MFT + number * 1024 + 22] = 0;
+    }
+    let (edges, streams) = scan(&bytes);
+    assert!(
+        edges.contains(&(17, "second.txt".to_string(), 6, true)),
+        "{edges:?}"
+    );
+    assert_eq!(streams, []);
+}
+
+#[test]
 fn a_scan_stops_after_the_record_that_reaches_its_limit() {
     let mut bytes = image();
     for number in 16..RECORDS {

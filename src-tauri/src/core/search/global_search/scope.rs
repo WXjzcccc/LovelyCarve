@@ -43,7 +43,8 @@ pub(super) fn host_docker_read_id(image: &Arc<EvidenceSession>, node_id: &str) -
     }
 }
 
-/// Every source of the search scope, collected, and their count.
+/// Every source of the search scope, collected, and the number of files they
+/// stand for.
 #[cfg(test)]
 pub(super) fn resolve_sources(
     params: &GlobalSearchParams<'_>,
@@ -53,16 +54,18 @@ pub(super) fn resolve_sources(
         sources.push(source);
         true
     })?;
-    let files_total = sources.len() as u64;
+    let files_total = sources.iter().map(ScanSource::names).sum();
     Ok((sources, files_total))
 }
 
 /// Resolve the search scope into sources and hand each to `emit`, in row
 /// order; `emit` returns `false` to stop early. File rows come from the
 /// current index of every volume the ledger lists, unallocated space from the
-/// partitions' virtual nodes. The caller plans and scans the sources as they
-/// arrive, so a whole volume's rows are never held at once. Returns what the
-/// scope lacks because the indexes do.
+/// partitions' virtual nodes. The rows of a volume that carry one node id
+/// (the names of a hard-linked file) make one source, at the first of them,
+/// which holds the other names. The caller plans and scans the sources as
+/// they arrive, so a whole volume's rows are never held at once. Returns what
+/// the scope lacks because the indexes do.
 pub(super) fn for_each_source(
     params: &GlobalSearchParams<'_>,
     emit: &mut dyn FnMut(ScanSource) -> bool,
@@ -154,32 +157,44 @@ pub(super) fn for_each_source(
             Some(filter) => Some(volume_index::select_files(index, filter)?),
             None => None,
         };
-        let flow = volume_index::visit_files(index, tree_scope, selection.as_ref(), &mut |file| {
-            if file.deleted && !options.search_deleted {
-                return Ok(ControlFlow::Continue(()));
-            }
-            // A tag scope keeps only the nodes carrying a chosen tag.
-            if tag_allowed
-                .as_ref()
-                .is_some_and(|allowed| !allowed.contains(file.nid))
-            {
-                return Ok(ControlFlow::Continue(()));
-            }
-            let source = ScanSource {
-                node_id: file.nid.to_string(),
-                read_id: host_docker_read_id(params.image, file.nid),
-                name: file.name.to_string(),
-                size_bytes: file.size,
-                path: file.path.to_string(),
-                volume_key: volume.volume_key.clone(),
-                source_kind: "file",
-            };
-            Ok(if emit(source) {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
-            })
-        })?;
+        // A tag scope keeps only the nodes carrying a chosen tag.
+        let keep = |file: &volume_index::IndexedFile<'_>| {
+            (options.search_deleted || !file.deleted)
+                && tag_allowed
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(file.nid))
+        };
+        // The names of a hard-linked file share its content: it is one source.
+        let flow = volume_index::visit_files_once(
+            index,
+            tree_scope,
+            selection.as_ref(),
+            &keep,
+            &mut |file, aliases| {
+                let source = ScanSource {
+                    node_id: file.nid.to_string(),
+                    read_id: host_docker_read_id(params.image, file.nid),
+                    name: file.name.to_string(),
+                    size_bytes: file.size,
+                    path: file.path.to_string(),
+                    volume_key: volume.volume_key.clone(),
+                    source_kind: "file",
+                    other_names: aliases
+                        .into_iter()
+                        .map(|alias| SourceName {
+                            name: alias.name,
+                            size_bytes: alias.size,
+                            path: alias.path,
+                        })
+                        .collect(),
+                };
+                Ok(if emit(source) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                })
+            },
+        )?;
         if flow.is_break() {
             return Ok(gaps);
         }
@@ -209,6 +224,7 @@ pub(super) fn for_each_source(
                     path: node.name.clone(),
                     volume_key: part_key.clone(),
                     source_kind: "unallocated",
+                    other_names: Vec::new(),
                 };
                 if !emit(source) {
                     return Ok(gaps);
@@ -227,6 +243,7 @@ pub(super) fn for_each_source(
                 path: node.name.clone(),
                 volume_key: String::new(),
                 source_kind: "diskgap",
+                other_names: Vec::new(),
             };
             if !emit(source) {
                 return Ok(gaps);

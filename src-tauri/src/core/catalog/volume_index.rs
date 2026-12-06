@@ -46,12 +46,13 @@ pub use lookup::{
 };
 pub use reader::{meta, open, verify, IndexReader};
 pub use scan::{
-    node_with_parent, row_count, select_files, visit_files, visit_nodes, visit_rows, FileSelection,
+    node_with_parent, row_count, select_files, visit_files, visit_files_once, visit_nodes,
+    visit_rows, FileOnceVisitor, FileSelection,
 };
 pub(crate) use types::parent_key;
 pub use types::{
-    ChildCounts, FileFilter, FileHit, FileScope, FlatExtCounts, FlatIndexPage, FlatPageQuery,
-    IndexMeta, IndexSource, IndexedFile, IndexedNode, IndexedRow, NodePage, NodeRow,
+    ChildCounts, FileAlias, FileFilter, FileHit, FileScope, FlatExtCounts, FlatIndexPage,
+    FlatPageQuery, IndexMeta, IndexSource, IndexedFile, IndexedNode, IndexedRow, NodePage, NodeRow,
 };
 pub use unreadable::unreadable;
 

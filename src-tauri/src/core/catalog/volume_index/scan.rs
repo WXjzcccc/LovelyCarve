@@ -8,7 +8,7 @@ use volume_index::{EntryKind, IndexError, Scope, TimeField, VolumeIndex};
 
 use super::lookup::directory_row;
 use super::node_at;
-use super::types::{FileFilter, FileScope, IndexedFile, IndexedNode, IndexedRow};
+use super::types::{FileAlias, FileFilter, FileScope, IndexedFile, IndexedNode, IndexedRow};
 use crate::core::catalog::flat_query::UNALLOCATED_SPAN_ID_PREFIXES;
 use crate::core::filesystem::tree::fs_tree::FsNode;
 
@@ -166,6 +166,75 @@ pub fn select_files(index: &VolumeIndex, filter: &FileFilter) -> anyhow::Result<
     Ok(FileSelection { rows })
 }
 
+/// Whether `row` is one of the rows of `parts`, which are in ascending row
+/// order and share no row.
+fn covers(index: &VolumeIndex, parts: &[Part], row: u32) -> bool {
+    let behind = parts.partition_point(|part| part.first_row() <= row);
+    behind
+        .checked_sub(1)
+        .and_then(|at| parts.get(at))
+        .is_some_and(|part| match *part {
+            Part::Below(directory) => index.subtree(directory).contains(&row),
+            Part::Row(only) => only == row,
+        })
+}
+
+/// Calls `offer` with every row of `parts`, or of the whole index without
+/// them, in row order, and the row's path within the volume.
+fn walk_rows(
+    index: &VolumeIndex,
+    parts: Option<&[Part]>,
+    offer: &mut dyn FnMut(u32, &str) -> Result<(), Halt>,
+) -> anyhow::Result<ControlFlow<()>> {
+    let Some(parts) = parts else {
+        return settle(index.walk_paths(Scope::Volume, offer));
+    };
+    let mut walked = Ok(());
+    for part in parts {
+        walked = match *part {
+            Part::Below(directory) => index.walk_paths_below(directory, &mut *offer),
+            Part::Row(row) => index
+                .path(row)
+                .map_err(Halt::from)
+                .and_then(|path| offer(row, &path)),
+        };
+        if walked.is_err() {
+            break;
+        }
+    }
+    settle(walked)
+}
+
+/// The file of `row` as a search reads it, at `path`. `None` for a row that
+/// is none (a directory, a link, a stretch of unallocated space, which a
+/// search reads through the partition) or that `selection` leaves out.
+fn searched_file<'a>(
+    index: &'a VolumeIndex,
+    selection: Option<&FileSelection>,
+    row: u32,
+    path: &'a str,
+) -> Result<Option<IndexedFile<'a>>, IndexError> {
+    if index.kind(row)? != EntryKind::File
+        || selection.is_some_and(|selection| !selection.keeps(row))
+    {
+        return Ok(None);
+    }
+    let nid = index.nid(row)?;
+    if UNALLOCATED_SPAN_ID_PREFIXES
+        .iter()
+        .any(|prefix| nid.starts_with(prefix))
+    {
+        return Ok(None);
+    }
+    Ok(Some(IndexedFile {
+        nid,
+        name: index.name(row)?,
+        size: index.size(row)?,
+        path,
+        deleted: index.is_deleted(row)?,
+    }))
+}
+
 /// Hands the files of the index to `visit`, in row order, until it breaks:
 /// all of them, or with a `scope` the ones it names, and with a `selection`
 /// only the rows it keeps. Directories, links and the rows that stand for
@@ -177,44 +246,70 @@ pub fn visit_files(
     selection: Option<&FileSelection>,
     visit: &mut dyn FnMut(IndexedFile<'_>) -> anyhow::Result<ControlFlow<()>>,
 ) -> anyhow::Result<ControlFlow<()>> {
-    let mut offer = |row: u32, path: &str| -> Result<(), Halt> {
-        if index.kind(row)? != EntryKind::File
-            || selection.is_some_and(|selection| !selection.keeps(row))
-        {
+    let parts = scope.map(|scope| parts_of(index, scope)).transpose()?;
+    walk_rows(
+        index,
+        parts.as_deref(),
+        &mut |row, path| match searched_file(index, selection, row, path)? {
+            Some(file) => carry_on(visit(file)?),
+            None => Ok(()),
+        },
+    )
+}
+
+/// The visitor of [`visit_files_once`]: called with a file and its other
+/// names, it breaks to end the walk.
+pub type FileOnceVisitor<'v> =
+    dyn FnMut(IndexedFile<'_>, Vec<FileAlias>) -> anyhow::Result<ControlFlow<()>> + 'v;
+
+/// [`visit_files`] for a reader that needs the content of every file once.
+/// Of the files `keep` keeps, those that carry one node id (the names of a
+/// hard-linked file, which share their content) are handed over together: at
+/// the first of them in row order, as that row and the other ones in row
+/// order. Every other file comes with no other name.
+pub fn visit_files_once(
+    index: &VolumeIndex,
+    scope: Option<&FileScope>,
+    selection: Option<&FileSelection>,
+    keep: &dyn Fn(&IndexedFile<'_>) -> bool,
+    visit: &mut FileOnceVisitor<'_>,
+) -> anyhow::Result<ControlFlow<()>> {
+    let parts = scope.map(|scope| parts_of(index, scope)).transpose()?;
+    let parts = parts.as_deref();
+    walk_rows(index, parts, &mut |row, path| {
+        let Some(file) = searched_file(index, selection, row, path)?.filter(keep) else {
             return Ok(());
-        }
-        let nid = index.nid(row)?;
-        if UNALLOCATED_SPAN_ID_PREFIXES
-            .iter()
-            .any(|prefix| nid.starts_with(prefix))
-        {
-            return Ok(());
-        }
-        carry_on(visit(IndexedFile {
-            nid,
-            name: index.name(row)?,
-            size: index.size(row)?,
-            path,
-            deleted: index.is_deleted(row)?,
-        })?)
-    };
-    let Some(scope) = scope else {
-        return settle(index.walk_paths(Scope::Volume, offer));
-    };
-    let mut walked = Ok(());
-    for part in parts_of(index, scope)? {
-        walked = match part {
-            Part::Below(directory) => index.walk_paths_below(directory, &mut offer),
-            Part::Row(row) => index
-                .path(row)
-                .map_err(Halt::from)
-                .and_then(|path| offer(row, &path)),
         };
-        if walked.is_err() {
-            break;
+        let mut aliases: Vec<(u32, FileAlias)> = Vec::new();
+        // Nearly every file has one row.
+        let named = index.rows_by_nid(file.nid)?;
+        let others = if named.len() > 1 { named } else { &[] };
+        for &other in others {
+            if other == row || parts.is_some_and(|parts| !covers(index, parts, other)) {
+                continue;
+            }
+            let other_path = index.path(other)?;
+            let Some(alias) = searched_file(index, selection, other, &other_path)?.filter(keep)
+            else {
+                continue;
+            };
+            if other < row {
+                // The file was handed over with that row.
+                return Ok(());
+            }
+            let (name, size) = (alias.name.to_string(), alias.size);
+            let alias = FileAlias {
+                name,
+                size,
+                path: other_path,
+            };
+            aliases.push((other, alias));
         }
-    }
-    settle(walked)
+        // An index keeps the rows of a node in the order the walk met them.
+        aliases.sort_unstable_by_key(|&(other, _)| other);
+        let aliases = aliases.into_iter().map(|(_, alias)| alias).collect();
+        carry_on(visit(file, aliases)?)
+    })
 }
 
 /// The node carrying `nid` and the id it is listed under: the first row the

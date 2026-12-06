@@ -15,8 +15,10 @@ pub(super) const CONTEXT_FULL_LINES: usize = 24;
 /// Bytes of a raw hit's context shown before the hit in its preview.
 const RAW_PREVIEW_BEFORE: usize = 16;
 
-/// Build the stored records of a source's hits. A hit whose leading context
-/// the scan window did not hold (a very long regex hit) is read back here.
+/// Build the stored records of a source's hits: the records of the source
+/// itself, then the same ones for each of its other names. A hit whose
+/// leading context the scan window did not hold (a very long regex hit) is
+/// read back here.
 pub(super) fn build_records(
     session: &mut FsSession<'_>,
     pool: &ScanPool<'_>,
@@ -24,7 +26,8 @@ pub(super) fn build_records(
     hits: Vec<FileHit>,
     match_count: u64,
 ) -> Vec<GlobalSearchHit> {
-    hits.into_iter()
+    let mut records: Vec<GlobalSearchHit> = hits
+        .into_iter()
         .map(|mut hit| {
             let raw = match hit.context.take() {
                 Some(bytes) => bytes,
@@ -44,7 +47,29 @@ pub(super) fn build_records(
             };
             build_hit_record(source, &hit, &raw, pool.patterns, match_count)
         })
-        .collect()
+        .collect();
+    let own = records.len();
+    records.reserve(own * source.other_names.len());
+    for other in &source.other_names {
+        let copies = records.len();
+        records.extend_from_within(..own);
+        for record in &mut records[copies..] {
+            record.file_path = shown_path(&source.volume_key, &other.path);
+            record.file_name.clone_from(&other.name);
+            record.file_size = other.size_bytes;
+        }
+    }
+    records
+}
+
+/// The path a hit shows: the path within the volume behind the volume's key,
+/// or the name of a source that lies in no volume.
+fn shown_path(volume_key: &str, path: &str) -> String {
+    if volume_key.is_empty() {
+        path.to_string()
+    } else {
+        format!("{volume_key}:{path}")
+    }
 }
 
 /// Build one hit record; `raw` holds the bytes of [`context_span`].
@@ -80,11 +105,7 @@ fn build_hit_record(
         hit_seq: 0,
         node_id: source.node_id.clone(),
         volume_key: source.volume_key.clone(),
-        file_path: if source.volume_key.is_empty() {
-            source.path.clone()
-        } else {
-            format!("{}:{}", source.volume_key, source.path)
-        },
+        file_path: shown_path(&source.volume_key, &source.path),
         file_name: source.name.clone(),
         file_size: source.size_bytes,
         file_offset: hit.absolute,

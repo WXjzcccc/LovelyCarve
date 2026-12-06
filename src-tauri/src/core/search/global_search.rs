@@ -70,7 +70,8 @@ use crate::core::filesystem::tree::fs_tree_nodes::{disk_gap_nodes, fs_unalloc_no
 use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 use crate::core::search::global_search_scan::{
     hole_guard, plan_chunk, scan_worker, zero_skip_len, CloseOnDrop, PlanChunk, ScanLayout,
-    ScanPool, ScanSource, ScanStats, SourceOutcome, Throttle, WorkQueue, WAITING_WORKERS,
+    ScanPool, ScanSource, ScanStats, SourceName, SourceOutcome, Throttle, WorkQueue,
+    WAITING_WORKERS,
 };
 use crate::core::search::global_search_store::{GlobalSearchHit, HitWriter};
 use crate::core::search::keyword::keyword_pattern::{PatternKind, SearchPattern};

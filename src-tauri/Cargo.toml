@@ -809,6 +809,10 @@ name = "probe_zfs"
 path = "examples/filesystem/probe_zfs.rs"
 
 [[example]]
+name = "profile_search"
+path = "examples/search/profile_search.rs"
+
+[[example]]
 name = "profile_walk"
 path = "examples/catalog/profile_walk.rs"
 
