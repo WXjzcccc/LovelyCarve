@@ -226,15 +226,20 @@ lovelycarve-cli -C "D:\cases\nas" sqlite query /nas/part:0/data/msgstore.db "SEL
 lovelycarve-cli -C "D:\cases\nas" find "auth*.log.*" --under /nas/part:0/var/log --type file
 ```
 
-**按内容搜索。** `grep <模式> [地址]` 用全局搜索查找文件内容：省略地址时搜索全部检材，地址可以是检材、卷、目录或单个文件。需要案件和可读的原始检材，命中保存在案件中。默认区分大小写并包含已删除文件：`-i` 忽略大小写，`-E` 按正则匹配，`--no-deleted` 排除已删除文件，`--encoding UTF-8,GBK` 限定编码（默认全部支持的编码）。结果为 `items`（每条带 `path`、`offset`、`context` 和 `searchId`）、`total`、`truncated`、`summary` 与每份检材的 `searches`；`--limit`（默认 1000）只限制本次返回的条数。
+**按内容搜索。** `grep <模式> [地址]` 用全局搜索查找文件内容：省略地址时搜索全部检材，地址可以是检材、卷、目录或单个文件。需要案件和可读的原始检材，命中保存在案件中。默认区分大小写并包含已删除文件：`-i` 忽略大小写，`-E` 按正则匹配（语法同 ripgrep，`^`、`$` 按行，`.` 不匹配换行），`-X` 按十六进制匹配（`50 4B 03 04`，`??` 为任意字节，`[2-6]` 跳过字节，引号内为字符串，完整写法见[使用说明](USAGE.md#全局搜索)），`--no-deleted` 排除已删除文件，`--encoding UTF-8,GBK` 限定编码（默认全部支持的编码）。`--preset <标识>`（可重复，标识由 `search presets` 列出）与 `-f <词表>` 代替模式参数，此时唯一的位置参数是地址，两者可以一起用；词表每行一个模式，行首 `re:`、`hex:`、`text:` 指定类型，其余行的类型由 `-E` / `-X` 决定，有字节序标记时按 UTF-8 或 UTF-16 读取，否则按 UTF-8、再按 GBK 读取。`-E`、`-X` 与 `--preset` 不能同时使用。`--name <通配符>`（写法同 `find`，忽略大小写）、`--min-size`、`--max-size`（如 `4096`、`64K`、`10M`）只搜索符合条件的文件。结果为 `items`（每条带 `path`、`offset`、`context` 和 `searchId`）、`total`、`truncated`、`summary` 与每份检材的 `searches`；`--limit`（默认 1000）只限制本次返回的条数。同一查询（模式、范围与选项都相同）再次搜索并完整结束后，替换案件中原来的那次搜索。
+
+```powershell
+lovelycarve-cli -C "D:\cases\phone" grep --preset mobile-cn --preset id-card-cn /phone/part:2/data
+```
 
 | 命令 | 作用 |
 | --- | --- |
 | `search ls [--evidence 别名]` | 案件中保存的搜索 |
-| `search hits <搜索ID> [--offset N] [--limit N] [--keyword 文本] [--distinct file\|md5\|sha256]` | 分页读取一次搜索的全部命中 |
+| `search hits <搜索ID> [--offset N] [--limit N] [--keyword 文本] [--distinct file\|md5\|sha256] [--pattern 模式]` | 分页读取一次搜索的全部命中；`--pattern`（可重复，写法同搜索记录中的模式）只看这些模式的命中 |
 | `search hash <搜索ID>` | 计算命中文件中还没有 MD5 的那些，供 `--distinct md5` 去重 |
-| `search export <搜索ID> -o <新 CSV>` | 把命中导出为 CSV |
+| `search export <搜索ID> -o <新 CSV> [--pattern 模式]` | 把命中导出为 CSV |
 | `search rm <搜索ID>` | 删除一次搜索及其命中 |
+| `search presets` | 内置与自己的搜索预设（标识、名称、分组、模式），自己的预设与桌面端共用 |
 
 `--distinct md5` / `sha256` 按命中文件的摘要去重，还没有摘要的文件按文件去重。`search hash` 读取已结束的搜索中没有 MD5 的命中文件（未分配空间与分区间隙不计），文件列表已算过的 MD5 直接沿用，新算出的同时保存到文件列表；结果为 `files`、`reused`、`hashed`、`failed` 与 `readFaults`，有读取失败或读到坏扇区补零的文件时以状态 2 退出，这些文件不保存 MD5。
 

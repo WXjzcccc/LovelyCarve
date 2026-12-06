@@ -109,7 +109,7 @@ src-tauri/src/
     ├── casework.rs + casework/     案件台账、审计、锁和检材存储
     ├── analysis.rs + analysis/     识别、结果查询和 BCP
     ├── carving.rs + carving/       雕刻引擎、扫描、格式和会话
-    ├── search.rs + search/         全局搜索、关键词/正则和搜索存储
+    ├── search.rs + search/         全局搜索、文本/正则/十六进制匹配、搜索预设和搜索存储
     ├── timeline.rs + timeline/     时间线投影、存储、USN 和 mactime
     ├── preview.rs + preview/       二进制、SQLite、表格和其他原类型预览
     ├── extensions.rs + extensions/ 插件宿主和持久化任务调度
@@ -919,7 +919,7 @@ iOS 整盘镜像没有独立判定路径；归档与目录检材的合成根没�
     timeline.db              时间线清单：当前生效的分段文件与上一次构建（core::timeline::timeline_store）
     timeline/segment-<token>.lct
                              时间线分段（列式文件）：文件与变更日志事件一段、每个插件运行一段，发布后不再修改
-    search.db                全局搜索任务、命中块清单与尚未并入命中块的摘要（core::search::global_search_store）
+    search.db                全局搜索任务（含完整查询）、命中块清单与尚未并入命中块的摘要（core::search::global_search_store）
     search/hits-<token>.lch  搜索命中块（列式文件），发布后不再修改
     cache/                   可随时删除的缓存
       docker/                Docker 容器来源映射
@@ -1091,13 +1091,47 @@ worker 的批次同时散在更多的块里，扫描期间块 LRU 因此放大�
 重新激活时重读可见行的摘要，补出新值的哈希列随之显示。单个文件读不出来计入 `read_errors`
 （界面显示「N 个对象读取失败已跳过」）并记 warn 日志，范围内每个读不出的目录也计一次；没有数据流的文件（`fs_dispatch::MissingDataStream`：
 `$Secure` 等只有命名流或索引的 NTFS 元文件，以及镜像摄于系统更新中途、只剩 `$FILE_NAME` 的记录）按空
-文件处理，不算读取失败，只记 debug 日志。每个检材最多保留 20 个任务，滚动删除；扫描失败同样落 `failed` 终态。重启或收尾落库失败残留的 `running` 行由任务列表查询改判 `failed`
+文件处理，不算读取失败，只记 debug 日志。每个检材最多保留 20 个未固定的任务，滚动删除，固定的任务（`pinned`，`global_search_history_pin`）不计入；扫描失败同样落 `failed` 终态。重启或收尾落库失败残留的 `running` 行由任务列表查询改判 `failed`
 （启动先登记在跑再落行、列表先读行再取存活集，刚启动的搜索不会被误判）。收尾时任务行已被删除
 （删除运行中的搜索只等 10 s）的命中一并清掉。命中与哈希回填失败的批次留在缓冲里随下一批整批重试
 （`INSERT OR REPLACE` / 按源 UPDATE，幂等），积压超限或收尾仍写不进去时整次搜索以该错误失败，不
 静默丢数据：写者缓冲已接收的命中，写块失败时命中留在缓冲里，下一批到来时连同重试（按序号只接收一次）；
 摘要回填按来源 upsert（空摘要不覆盖已有值），重试幂等。任务面板运行期间每 2 s 轮询任务列表。
 
+**搜索模式。** 一次搜索的模式是带类型的列表（`SearchPattern`：`text` / `regex` / `hex`，预设加入的模式带预设名
+`label`），旧的 `keys` / `regexes` 两个列表并在其后；`keyword_pattern::normalize_patterns` 去掉首尾空白与空模式、
+把十六进制模式写成统一形式，同类型同文本的只保留第一个，命中以模式在列表中的位置指认模式。
+`keyword_pattern::lower` 把模式降为匹配器编译的形式：文本进关键词自动机；纯字节的十六进制模式作为不分编码的
+字面量（`SearchEncoding::Raw`）进同一台自动机；正则和带通配、跳转、多选或字符串的十六进制模式进正则通道，
+十六进制模式按其中字符串要表达的每种编码各生成一个 HIR（没有字符串时一个 `Raw` 的 HIR，`keyword_hex`）。
+正则通道（`keyword_regex`）由 vendor 的 `grep-regex`（来源与本地补丁见 `src-tauri/vendor/UPSTREAM.md`）把每个
+正则编译一次：多行语义，`\n` 与 `\r\n` 都是换行，`.` 不匹配换行；只能匹配有效 UTF-8 的正则在原始字节
+（ASCII / UTF-8）与 GBK、UTF-16 解码出的文字上匹配，能匹配其他字节的正则只在原始字节上匹配、命中不带编码。
+扫描逐窗口进行，每个窗口从上一个窗口确定的位置接着搜，比窗口余量（至多 64 KiB）更长的不限长匹配在窗口末尾
+截断。`commands/search/search_patterns.rs` 有两个不需要检材的命令：`global_search_check` 逐个模式返回规范化
+文本、搜索它的编码、问题（前端措辞的代码、位置与英文说明）和改按十六进制的建议，`global_search_start` 拒绝
+它判为无效的模式；`global_search_probe`（`keyword_probe`）把一段样本（至多 64 KiB）按所选的、能写出它的每种
+编码写成字节，用扫描的同一个 `MatcherSet` 匹配，每处匹配给出模式位置、覆盖的字符（码点，命中落在字符中间
+时向外取整）与编码，至多 1000 处。一遍只留本编码、`Raw` 与（UTF-8、GBK 中的）ASCII 命中，其余是把一种编码的
+字节当另一种读出的假命中；不能搜索的模式与重复的模式不参与，其余模式保持位置。
+
+**搜索记录与命中。** `search.db` 第 3 版的任务行存完整查询（`query_json`：带类型的模式、上限、目录范围的路径
+与文件条件）、查询键（`query_key`，规范化查询的 SHA-256）、固定标记（`pinned`）与读取的字节数，其他版本的
+`search.db` 在打开案件时删除。一次搜索成功结束、范围内的卷都有完整索引时，删除查询键相同、未固定且不在运行的
+旧搜索，所以同一查询只留最近一次完整的结果。命中块的可选列 `MATCH_START` / `MATCH_CHARS` 记命中在完整上下文
+里的位置（码点；十六进制命中的上下文是「XX 」形式的字节文本），表格与详情据此精确高亮正则与十六进制命中。
+`global_search_facets` 从命中块的列计数：各模式的命中数与文件数、来源种类、编码与卷；`global_search_hits_page`
+与导出另按模式、节点、来源种类、编码与卷筛选，按文件名、路径、偏移或文件命中数排序（`distinct = file` 时每个
+文件一行并带命中数）。文件条件（名称通配、扩展名、大小上下限）在解析范围时由卷索引的文件过滤
+（`core::catalog::volume_index` 的 `FileFilter` / `select_files`）选出文件，带文件条件、标签或目录范围的搜索不扫描未分配空间与分区间隙。
+
+**搜索预设。** `core::search::presets` 定义内置预设（标识即 CLI `grep --preset` 的参数，只读，测试保证每个都能
+在全部编码中校验通过、命中正例且不命中反例）并管理用户预设：应用数据目录（与案件登记簿同处）的
+`search_presets.json`，桌面端与 CLI 共用。修改从读取起持有旁边的 `search_presets.lock`，新内容写入临时文件后
+一步替换，读取不加锁；文件损坏时列表报错，下一次修改把它改名为 `search_presets.damaged-<UTC 时间>.json` 保留，再写新文件。一个预设至多 1000 个模式，预设与词表文件至多
+16 MiB；词表每行一个模式，有字节序标记时按 UTF-8 或 UTF-16 读取，否则是有效 UTF-8 时按 UTF-8、再按 GBK 读取，
+行首 `re:`、`hex:`、`text:` 指定类型。命令为 `search_preset_list` / `save` / `delete` / `import` / `export` 与
+`search_word_list_read`（`commands/search/search_presets.rs`），CLI 为 `search presets`、`grep --preset` 与 `grep -f`。
 **时间线。** 时间线是检材 `timeline/` 下的列式分段（`case_columns::timeline`，`core::timeline::timeline_store`）：
 一个基础分段装各卷索引的文件事件与已加载镜像的 NTFS 变更日志事件，每个有时间点的插件运行另有一段；
 `timeline.db` 只是清单（`timeline_segment` 记当前生效的分段、行数与来源水位，`timeline_build` 记上一次
@@ -1592,10 +1626,11 @@ CSS 不再直接查询 `prefers-reduced-motion`，因此「开启」可以覆盖
 
 ### 全局搜索界面
 
-- 搜索记录默认收起，点击工具栏「搜索记录」展开；列表保留运行状态、命中数量和时间，窄窗口以侧面浮层显示。无记录时从空状态直接新建搜索。
-- 新建搜索默认只展开关键词输入；范围（分区、标签、目录）与高级选项（正则、编码、删除文件、未分配空间、哈希、大小写及命中上限）通过折叠区配置，收起时仍显示当前范围和关键选项摘要。
-- 结果表采用文件、路径/来源、命中内容和定位四列，移除每行重复的关键词、编码与普通文件来源标签；未分配空间等特殊来源仍就地标注。单击查看底部完整上下文、模式、来源、偏移、编码、大小与可用哈希，双击或点击「定位」进入文件列表。
-- 内容筛选与去重设置默认收起，点击「筛选」展开；已应用条件在收起后仍显示摘要。应用按钮与 Enter 使用相同的服务端筛选逻辑，清除按钮恢复未过滤结果（保留去重方式）。导出继续沿用已应用的筛选与去重条件；运行状态下仍显示进度、取消入口和不完整/读取失败提示。
+- 页面顶部是查询栏（`SearchQueryBar.vue`），草稿由 `useSearchQuery` 持有：模式条、输入框里的模式（编辑模式条时回到原位）、范围与选项。每个模式在输入停顿 200 ms 后经 `global_search_check` 校验，结果按模式与它依赖的编码、大小写缓存，改动输入框不让模式条重新校验。主按钮按草稿与选中记录、运行状态显示「搜索」「重新搜索」或「停止」；选中记录时草稿没有未搜索的改动才载入它，文件列表请求的范围（`limitTo`）在搜索或载入记录前一直保留。
+- 「预设」与「范围与选项」是 `UiPopover` 浮层（`SearchPresetPopover.vue`、`SearchScopePopover.vue`），预设管理是弹窗（`SearchPresetDialog.vue`）；与默认值不同的范围与选项以条件条显示，排不下的模式与条件收进「另外 N 项」（`useChipOverflow`）。试匹配的样本区（`SearchProbeStrip.vue`、`useSearchProbe`）把匹配画在透明文本框背后、排版完全相同的一层上，只在答复对应当前文字时显示标记。
+- 其他页面经 `features/search/api.ts` 请求搜索页（`useSearchRequests`）：文件列表的「在此目录中搜索」由 `AppShell` 转成 `requestSearchScope`，Ctrl+Shift+F 由 `useWorkspaceShell` 发出 `requestSearchFocus`；搜索页在显示时取走请求。
+- 结果上方的计数条（`SearchFacetBar.vue`、`useSearchFacets`）按模式列出命中数，运行中至多每秒刷新一次；筛选、视图（命中 / 文件）、合并相同内容与排序由 `useSearchHits` 组成服务端查询，导出沿用同一组条件。表格（`SearchHitTable.vue`）用行内焦点（roving tabindex）在行间移动，↑ 在首行回到查询栏；详情（`SearchHitDetail.vue`）对十六进制命中显示带标记的十六进制转储。
+- 搜索记录默认收起，点击工具栏「搜索记录」展开；列表保留运行状态、命中数量、时间与固定标记，窄窗口以侧面浮层显示。
 
 ### 案件管理窗口
 
@@ -1665,7 +1700,7 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 每个卷的索引构建是一条「文件系统加载」条目：`snapshot-build-progress` 的各阶段同时写入登记——`started/walking` 为读取目录（阶段 `filesystem` 与已读条目数），`indexing` 为排布并写出索引（阶段 `index`），`done` 才报告成功，`error` / `cancelled` 报告失败或取消；复用已发布的索引时标为复用。检材加入案件触发的构建标为自动，手动重建为手动。不估算未知总量，普通文件夹展开不单独制造任务。
 案件构建（`app::workflows::snapshot::case_snapshot`）与无案件会话构建（`snapshot_session`）发出同一组阶段，各自报告真实终态：案件中索引文件写不出时任务以错误结束，索引留在内存中供浏览，不算发布成功；无案件会话没有要发布的文件，留在内存中的索引同样算成功。
 自动识别平台以 `autoDetect` 任务列出（id `autodetect:<image id>`，每份检材一条，保留最近一次识别）：识别结束时把平台、厂商显示名、检材类型与是否备份写入登记并报告结局；检材加入案件时的首任务标为自动触发，镜像信息页的识别为手动，两者同时进行时共用一份登记。成功摘要为平台与检材类型，结果入口打开镜像信息页；运行中可取消，取消不算失败。镜像信息页把进行中的识别视为识别中，不再重复发起。
-重新打开案件时，每份检材保留的搜索（最多 20 次，见「全局搜索」）与最近一次时间线构建由 `task_list` 从搜索历史与时间线状态列出；时间线重建更新该检材的同一条目，哈希、导出、Docker 合并等记录只在本次会话保留。搜索记录删除和重新执行仍从全局搜索页操作，时间线重新构建仍从时间线页操作。
+重新打开案件时，每份检材保留的搜索（最多 20 次未固定的，见「全局搜索」）与最近一次时间线构建由 `task_list` 从搜索历史与时间线状态列出；时间线重建更新该检材的同一条目，哈希、导出、Docker 合并等记录只在本次会话保留。搜索记录删除和重新执行仍从全局搜索页操作，时间线重新构建仍从时间线页操作。
 
 ### 前端职责入口
 
@@ -1697,7 +1732,7 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 | 数据浏览 | 数据库预览与 BCP 分析结果导入 | `fs_sqlite*`、`fs_realm*`、`bcp_import` |
 | 回源定位 | 搜索、时间线与分析结果的定位 | `fs_node_locate`、`fs_source_locate` |
 | 链接 | 右键「复制链接」、主壳接收 `lovelycarve://` | `case_link`；桌面专用的 `plugin:evidence-links\|take`、`evidence-link-received` |
-| 全局搜索 | `SearchResultsPanel.vue` | `global_search_*`（按哈希去重的 `global_search_hash` 以 `task-progress` 报进度）、`global-search-progress` |
+| 全局搜索 | `SearchResultsPanel.vue` | `global_search_*`（校验与试匹配 `global_search_check` / `global_search_probe`，按模式、来源、编码与卷的计数 `global_search_facets`，固定 `global_search_history_pin`；合并相同内容的 `global_search_hash` 以 `task-progress` 报进度）、`search_preset_*` 与 `search_word_list_read`、`global-search-progress` |
 | 时间线 | `TimelinePanel.vue` | `timeline_*`、`timeline-progress` |
 | 文件恢复 | `CarvePanel.vue` | `carve_*`（含 `carve_filesystem_results`）、`carve-scan-progress`、`task-progress` |
 | 加密与历史卷 | 解锁弹窗、卷影副本 | `encrypted_volume_unlock`、`bitlocker_scan_memory`、`filevault_inspect`、`shadow_copy_*`、`bitlocker-scan-progress` |

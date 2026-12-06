@@ -293,7 +293,7 @@ LovelyCarve 是信息密集的取证工作台：界面要让人一眼看清当�
 `db-browser.css`（SQLite / Realm）、`analysis-workspace.css`（搜索与雕刻工作区）、`analysis-detail.css`（记录详情块）。
 
 共享组件：`DetailDock`、`FileDetailLayout`、`FileDetailSection`、`FileDetailFields`、
-`WorkspaceStartState`、`AsyncPanelLoading`、`UiTransition`、`UiSelect`、`UiContextMenu`、`FileNodeIcon`、`PluginIcon`、`BrandMark`。
+`WorkspaceStartState`、`AsyncPanelLoading`、`UiTransition`、`UiSelect`、`UiContextMenu`、`UiPopover`、`FileNodeIcon`、`PluginIcon`、`BrandMark`。
 
 下拉框一律用 `UiSelect`（`v-model` + `options: { value, label, disabled? }[]`，`@change` 在值更新后触发），
 不用原生 `<select>`：系统弹出的列表不跟随主题。触发按钮沿用 `ui-select` 外观并按最宽选项定宽，切换选项时
@@ -308,6 +308,12 @@ combobox 模式：方向键、Home / End、PageUp / PageDown、首字母跳转�
 焦点移入菜单：方向键与 Home / End 移动，→ / ← 进出子菜单，Enter / 空格执行，Esc 与 Tab 关闭；
 按在菜单外、滚动、改变窗口大小、窗口失焦或另一个菜单打开时关闭。关闭时先把焦点还给打开前的位置，
 再执行所选的 `action`，所以操作打开的弹窗能拿到焦点。左右键的约定见第 7 节。
+
+由按钮打开、内含表单的浮层用 `UiPopover`（`v-model:open`、`anchor` 为触发元素、`label`，可选 `width`、
+`align` 与 `initialFocus`）：`ui-menu` 外观，通过 Popover API 放在顶层、贴在触发元素下方并限制在窗口内，
+打开时焦点移到第一个字段；按在浮层与触发元素以外、浮层外滚动、改变窗口大小或按 Esc 时关闭（Esc 把焦点还给
+触发元素）。从浮层里打开的 `UiSelect` 列表与右键菜单算作浮层的一部分。触发按钮设 `aria-expanded` 与
+`aria-haspopup="dialog"`。
 
 ## 7. 交互状态与反馈
 
@@ -488,7 +494,7 @@ combobox 模式：方向键、Home / End、PageUp / PageDown、首字母跳转�
 - 点击外部或按 Esc 关闭；用 `position: fixed` 定位时把边缘限制在视口内，空间不足时翻转方向。
 - 靠近窗口右下角的浮层（通知所在区域）应使用 `ui-menu`，常驻通知才会自动让开。
 - `UiSelect` 的列表 Teleport 在 body 下；内含下拉框、按外点或滚动关闭的浮层要放过 `.ui-select-list`
-  里的事件（见 `DiskFileList` 的列过滤气泡）。
+  里的事件（见 `DiskFileList` 的列过滤气泡）。`UiPopover` 已放过它与右键菜单。
 
 ### 层级（z-index）
 

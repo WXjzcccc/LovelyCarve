@@ -287,9 +287,12 @@ Compare times as text only when they share one offset, as `--tz UTC` gives in th
 ## Content search
 
 - `grep <pattern> [address]` searches file contents: one file, a directory subtree, a volume, an evidence item, or every evidence item when the address is omitted. It needs a case and readable source evidence; the hits are saved in the case.
-- Matching is case-sensitive and includes deleted files unless `-i` or `--no-deleted` is given; `-E` makes the pattern a regular expression; `--encoding UTF-8,GBK` limits the encodings, which are otherwise all supported ones.
+- Matching is case-sensitive and includes deleted files unless `-i` or `--no-deleted` is given; `--encoding UTF-8,GBK` limits the encodings, which are otherwise all supported ones.
+- `-E` makes the pattern a regular expression with ripgrep's syntax: `^` and `$` match at line breaks, `.` does not match one, and there are no backreferences or look-around. `-X` makes it hex bytes: `50 4B 03 04`, `??` for any byte, `[2-6]` to skip two to six bytes, `( 31 32 | 41 42 )` for alternatives, and a quoted string matched in each encoding (`50 4B 03 04 [26] "mimetype"`).
+- `--preset <id>` (repeatable) searches the patterns of a preset and `-f <word-list>` those of a text file, one pattern a line (`re:`, `hex:` or `text:` before a line gives its kind; `-E` / `-X` set the kind of the others). Then the one positional argument is the address. `search presets` lists the ids: built-in ones such as `mobile-cn`, `id-card-cn`, `email`, `private-key`, `password-words`, `sqlite` or `zip`, and the user's own.
+- `--name <glob>` (as `find` takes it), `--min-size` and `--max-size` (`64K`, `10M`) search only the files that match.
 - The result lists `items` (each with `path`, `offset`, `context`, `searchId`), `total`, `truncated`, `summary` and `searches` (each with its `searchId` and `matchedFileCount`). `--limit` (default 1000) caps the hits returned now; read the rest with `search hits <searchId> --offset <n> --limit <n>`. `summary.readErrors` or `summary.truncated` make the result incomplete (exit 2): paging saved hits does not repair unreadable files.
-- `search ls` lists saved searches; `search export <id> -o <new.csv>` writes the hits as CSV; `search rm <id> -y` deletes one.
+- `search ls` lists saved searches; `search export <id> -o <new.csv>` writes the hits as CSV; `search rm <id> -y` deletes one. `--pattern <pattern>` (repeatable, as the search lists it) keeps the hits of those patterns in `search hits` and `search export`. Searching the same query again replaces the saved search once it completes, so take the `searchId` from the latest `grep`.
 - `--distinct file` keeps one hit per file. To keep one hit per identical file, run `search hash <id>` first: it computes the MD5 of the hit files that have none (unallocated space and partition gaps excluded), reuses the MD5 the file list already holds and saves the new ones there too; then `search hits <id> --distinct md5` groups by it. Files that could not be read, or read zero-filled bad sectors, get no MD5 and stay one group each; `failed` or `readFaults` make the result incomplete (exit 2).
 
 ```text
@@ -298,6 +301,8 @@ lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --distinct fi
 lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --offset 50 --limit 50
 lovelycarve-cli -C "<case-dir>" search hash "<returned-search-id>"
 lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --distinct md5
+lovelycarve-cli -C "<case-dir>" grep --preset mobile-cn --preset id-card-cn /phone/part:2 --jq '{total, truncated, summary}'
+lovelycarve-cli -C "<case-dir>" grep -X "50 4B 03 04" /nas/part:0 --name "*.docx" --jq '[.items[].path] | unique'
 ```
 
 The `grep` line keeps only the counts and the search ID (`matchedFileCount` is the number of files with hits); the hits stay saved in the case, and the next line reads one per file.
