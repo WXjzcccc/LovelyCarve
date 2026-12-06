@@ -6,14 +6,15 @@ import type { GlobalSearchHistoryEntry } from '../../../lib/ipc/search';
 import type { UnlistenFn } from '../../../lib/ipc/events';
 
 const ipc = vi.hoisted(() => ({
-  history: vi.fn(), start: vi.fn(), hits: vi.fn(), progress: vi.fn(), unlisten: vi.fn(), notify: vi.fn(),
+  history: vi.fn(), start: vi.fn(), hits: vi.fn(), progress: vi.fn(), unlisten: vi.fn(), notify: vi.fn(), check: vi.fn(),
 }));
 vi.mock('../../../lib/ipc/search', () => ({
   globalSearchHistoryList: ipc.history, globalSearchHitsPage: ipc.hits, globalSearchStart: ipc.start,
   onGlobalSearchProgress: ipc.progress, globalSearchExport: vi.fn(), globalSearchHistoryDelete: vi.fn(),
   globalSearchHash: vi.fn(), globalSearchHashTaskId: (searchId: string) => `search-hash:${searchId}`,
+  globalSearchCheck: ipc.check, globalSearchHistoryPin: vi.fn(),
 }));
-vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildren: vi.fn(async () => []) }));
+vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildren: vi.fn(async () => []), fsSourceLocate: vi.fn() }));
 vi.mock('../../../lib/ipc/taskRuntime', () => ({ taskCancel: vi.fn(), onTaskProgress: async () => () => {} }));
 vi.mock('../../../composables/useToast', () => ({ notifyError: ipc.notify, notifyInfo: vi.fn(), notifyExportSuccess: vi.fn() }));
 
@@ -22,7 +23,8 @@ const runningTask: GlobalSearchHistoryEntry = {
   match_case: false, search_deleted: false, search_empty_space: false, calc_hash: false, scope_json: '{}',
   status: 'running', error: null, started_ms: 1, finished_ms: null, files_total: 10, files_scanned: 0,
   matched_file_count: 0, total_matches: 0, record_count: 0, read_errors: 0, truncated: false,
-  patterns: [],
+  patterns: [{ kind: 'text', text: 'password' }], per_file_cap: 100, global_cap: 200_000, stop_after_first: false,
+  tree_paths: [], file_conditions: {}, query_key: 'key', pinned: false, bytes_scanned: 0,
 };
 let app: App | null;
 let warnings: ReturnType<typeof vi.spyOn>;
@@ -43,6 +45,9 @@ function progress() {
 beforeEach(() => {
   vi.resetAllMocks();
   vi.useFakeTimers();
+  localStorage.clear();
+  ipc.check.mockImplementation(async ({ options }: { options: { patterns: { kind: string; text: string }[] } }) =>
+    options.patterns.map(pattern => ({ ...pattern, normalized: pattern.text, valid: true, encodings: ['UTF-8'] })));
   warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
   ipc.history.mockResolvedValue([]);
   ipc.hits.mockResolvedValue({ search_id: 'search-a', items: [], total: 0 });
@@ -123,12 +128,12 @@ describe('global search subscription lifecycle', () => {
 
 
 describe('search history visibility', () => {
-  it('starts collapsed when there are no search records', async () => {
+  it('starts open', async () => {
     await mount();
-    expect((document.querySelector('.task-pane') as HTMLElement).style.display).toBe('none');
+    expect((document.querySelector('.task-pane') as HTMLElement).style.display).not.toBe('none');
   });
 
-  it('automatically opens existing history and keeps a manual collapse during progress refresh', async () => {
+  it('keeps a manual collapse during progress refresh and after a remount', async () => {
     ipc.history.mockResolvedValue([runningTask]);
     await mount();
     const pane = document.querySelector('.task-pane') as HTMLElement;
@@ -140,23 +145,30 @@ describe('search history visibility', () => {
     progress();
     await vi.advanceTimersByTimeAsync(500);
     expect(pane.style.display).toBe('none');
+    unmount();
+    await mount();
+    expect((document.querySelector('.task-pane') as HTMLElement).style.display).toBe('none');
   });
 });
 
 
-it('opens the sidebar when the first search record is created', async () => {
+it('searches the typed pattern with Enter and lists the new record', async () => {
   await mount();
-  (document.querySelector('.workspace-start .primary') as HTMLButtonElement).click(); await settle();
-  const keywords = document.querySelector('textarea') as HTMLTextAreaElement;
-  keywords.value = 'password'; keywords.dispatchEvent(new Event('input')); await settle();
+  const input = document.querySelector('.query-input input') as HTMLInputElement;
+  input.value = 'password'; input.dispatchEvent(new Event('input')); await settle();
   ipc.start.mockImplementation(async ({ searchId }: { searchId: string }) => {
     ipc.history.mockResolvedValue([{ ...runningTask, search_id: searchId, status: 'success' }]);
     return { status: 'success', record_count: 0 };
   });
-  (document.querySelector('.gs-modal-footer .primary') as HTMLButtonElement).click(); await settle();
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await vi.advanceTimersByTimeAsync(300); await settle();
+  expect(ipc.check).toHaveBeenCalled();
   expect(ipc.start).toHaveBeenCalledOnce();
-  expect((document.querySelector('.task-pane') as HTMLElement).style.display).not.toBe('none');
+  expect(ipc.start.mock.calls[0][0].options.patterns).toEqual([{ kind: 'text', text: 'password' }]);
+  await vi.advanceTimersByTimeAsync(500); await settle();
   expect(document.querySelector('.task-title')?.textContent).toContain('password');
+  // The draft is the record's query: the main button runs it again.
+  expect(document.querySelector('.query-submit')?.textContent).toContain('重新搜索');
 });
 
 it('offers retry for a completed search read without claiming it had no hits', async () => {

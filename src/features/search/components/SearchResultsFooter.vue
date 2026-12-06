@@ -1,12 +1,12 @@
 <template>
             <footer class="ui-footbar result-footer">
-              <span class="result-summary footer-task" :title="`${taskFullTitle(selectedTask, tr)} · ${formatTaskTime(selectedTask)} · ${selectedTask.codepages.join(' / ')}`">
+              <span class="result-summary footer-task" :title="footerTitle">
                 <span
                   v-for="pattern in selectedPatterns.visible"
-                  :key="`${pattern.regex ? 'r' : 'k'}:${pattern.text}`"
-                  class="pattern-chip mono"
-                  :class="{ regex: pattern.regex }"
-                >{{ pattern.regex ? `/${pattern.text}/` : pattern.text }}</span>
+                  :key="`${pattern.kind}:${pattern.text}`"
+                  class="pattern-chip"
+                  :class="[`kind-${pattern.kind}`, { mono: pattern.kind !== 'text' && !pattern.label }]"
+                ><component :is="PATTERN_KIND_ICONS[pattern.kind]" :size="11" aria-hidden="true" />{{ patternDisplay(pattern) }}</span>
                 <span v-if="selectedPatterns.hidden > 0" class="pattern-more">+{{ selectedPatterns.hidden }}</span>
               </span>
               <span class="ui-badge sm status-badge" :class="searchStatusTone">{{ statusLabel(selectedTask.status, tr) }}</span>
@@ -25,13 +25,22 @@
 <script setup lang="ts">
 import { tr } from '../../../composables/useLocale';
 
+import { computed } from 'vue';
 import { Loader2 } from 'lucide-vue-next';
-import type { GlobalSearchHistoryEntry } from '../../../lib/ipc/search';
+import { joinList } from '../../../i18n/translate';
+import type { GlobalSearchHistoryEntry, SearchPattern } from '../../../lib/ipc/search';
+import { patternDisplay } from '../model/searchQuery';
 import { taskFullTitle, formatTaskTime, formatElapsedLabel, statusLabel } from '../model/searchTaskView';
-defineProps<{
-  selectedTask: GlobalSearchHistoryEntry; selectedPatterns: { visible: { text: string; regex: boolean }[]; hidden: number };
+import { PATTERN_KIND_ICONS } from './patternIcons';
+const props = defineProps<{
+  selectedTask: GlobalSearchHistoryEntry; selectedPatterns: { visible: SearchPattern[]; hidden: number };
   searchStatusTone: string; scannedLabel: string; matchedFileCountLabel: string; totalMatchesLabel: string;
   loadingHits: boolean; hitsTotal: number;
 }>();
+const footerTitle = computed(() => [
+  taskFullTitle(props.selectedTask),
+  formatTaskTime(props.selectedTask),
+  joinList(props.selectedTask.codepages, tr),
+].join('\n'));
 </script>
 <style scoped src="../../../styles/analysis-workspace.css"></style>

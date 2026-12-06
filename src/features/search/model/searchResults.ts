@@ -1,4 +1,4 @@
-import { joinList, sourceText, type Translator } from '../../../i18n/translate';
+import { sourceText, type Translator } from '../../../i18n/translate';
 // Presentation helpers for global search hits. IPC provides snake_case `GlobalSearchHit` records
 // from lib/ipc/search.ts. These helpers format and highlight them without holding state.
 import type { GlobalSearchHit } from '../../../lib/ipc/search';
@@ -8,18 +8,6 @@ export interface HighlightSegment {
   matched: boolean;
 }
 
-/**
- * Split keyword or regex input on newlines and commas, preserve pattern text, drop blank entries
- * after trimming, and deduplicate. The backend performs the same normalization.
- */
-export function parseSearchPatterns(input: string): string[] {
-  return [...new Set(
-    input
-      .split(/[\r\n,，]+/)
-      .map(pattern => pattern.trim())
-      .filter(Boolean),
-  )];
-}
 
 /**
  * Show byte offsets in hex with an h suffix. Unallocated-space and disk-gap matches use the same
@@ -43,15 +31,6 @@ export function sourceKindLabel(sourceKind: string, tr: Translator = sourceText)
   return tr("文件");
 }
 
-/**
- * Task tree title shows keywords followed by regular expressions. Omit either empty group.
- */
-export function taskDisplayTitle(keywords: string[], regexes: string[], tr: Translator = sourceText): string {
-  const parts: string[] = [];
-  if (keywords.length > 0) parts.push(joinList(keywords, tr));
-  if (regexes.length > 0) parts.push(`/${regexes[0]}${regexes.length > 1 ? tr(" 等 {0} 条", { 0: regexes.length }) : ''}`);
-  return parts.join(' + ') || tr("（空）");
-}
 
 /** A hit's context split around the match the table cell centers. */
 export interface CenteredContext {

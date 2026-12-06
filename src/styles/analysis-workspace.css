@@ -331,6 +331,7 @@
 .pattern-chip {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   flex-shrink: 1;
   min-width: 0;
   height: 18px;
@@ -347,14 +348,25 @@
   white-space: nowrap;
 }
 
-/*
- * A dashed outline and the fourth category color distinguish regular expressions from keywords.
- */
-.pattern-chip.regex {
-  border-style: dashed;
+/* Each pattern kind keeps its category color: text the first, regex the fourth, hex the second. */
+.pattern-chip.kind-regex {
   border-color: color-mix(in srgb, var(--chart-4) 45%, var(--border-color));
   background: color-mix(in srgb, var(--chart-4) 9%, var(--surface-secondary));
   color: color-mix(in srgb, var(--chart-4) 58%, var(--text-primary));
+}
+
+.pattern-chip.kind-hex {
+  border-color: color-mix(in srgb, var(--chart-2) 45%, var(--border-color));
+  background: color-mix(in srgb, var(--chart-2) 9%, var(--surface-secondary));
+  color: color-mix(in srgb, var(--chart-2) 58%, var(--text-primary));
+}
+
+.pattern-chip.mono {
+  font-family: var(--font-mono);
+}
+
+.pattern-chip > svg {
+  flex-shrink: 0;
 }
 
 .pattern-more {

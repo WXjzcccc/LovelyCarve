@@ -1,8 +1,9 @@
-import { joinList, sourceText, type Translator } from '../../../i18n/translate';
+import { sourceText, type Translator } from '../../../i18n/translate';
 import type { GlobalSearchHistoryEntry, GlobalSearchProgress } from '../../../lib/ipc/search';
 
-export function taskFullTitle(task: GlobalSearchHistoryEntry, tr: Translator = sourceText): string {
-  return joinList([...task.keywords, ...task.regexes.map(pattern => `/${pattern}`)], tr);
+/** Every pattern of a search on its own line, a preset's with its name. */
+export function taskFullTitle(task: Pick<GlobalSearchHistoryEntry, 'patterns'>): string {
+  return task.patterns.map(pattern => (pattern.label ? `${pattern.label}: ${pattern.text}` : pattern.text)).join('\n');
 }
 
 export function formatTaskTime(task: GlobalSearchHistoryEntry): string {

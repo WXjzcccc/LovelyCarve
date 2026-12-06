@@ -9,7 +9,7 @@ vi.mock('../../../lib/ipc/search', () => ({ globalSearchExport: calls.export }))
 vi.mock('../../../composables/useToast', () => ({ notifyExportSuccess: calls.success, notifyError: calls.error }));
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 let scope: EffectScope; const image = ref('a'); const keyword = ref('first');
-const task = ref({ search_id: 'search', keywords: ['key'], regexes: [] } as GlobalSearchHistoryEntry);
+const task = ref({ search_id: 'search', keywords: ['key'], regexes: [], patterns: [{ kind: 'text', text: 'key' }] } as GlobalSearchHistoryEntry);
 function setup() { scope = effectScope(); return scope.run(() => useSearchExport({ imageId: () => image.value, selectedTask: () => task.value, keyword: () => keyword.value, distinct: () => 'file' }))!; }
 beforeEach(() => { vi.resetAllMocks(); image.value = 'a'; keyword.value = 'first'; calls.export.mockResolvedValue({ output_path: 'D:/result.csv', record_count: 5 }); });
 afterEach(() => scope?.stop());

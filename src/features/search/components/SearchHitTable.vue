@@ -83,7 +83,7 @@ const props = defineProps<{
   hits: GlobalSearchHit[]; hitsTotal: number; loadingHits: boolean; selectedRunning: boolean;
   filterKeyword: string; readError: string; selectedHitSeq: number | null; locating?: boolean; contextKey: string;
 }>();
-const emit = defineEmits<{ select: [sequence: number]; open: [hit: GlobalSearchHit]; 'copy-link': [hit: GlobalSearchHit]; 'load-through': [index: number]; 'clear-filter': [] }>();
+const emit = defineEmits<{ select: [sequence: number]; open: [hit: GlobalSearchHit]; 'copy-link': [hit: GlobalSearchHit]; 'load-through': [index: number]; 'clear-filter': []; 'focus-query': [] }>();
 const tableWrapRef = ref<HTMLElement | null>(null);
 const { visibleItems, paddingTop, paddingBottom, range } = useVirtualList({
   items: computed(() => props.hits), itemHeight: 36, containerRef: tableWrapRef,
@@ -114,7 +114,15 @@ function centeredContext(hit: GlobalSearchHit): CenteredContext {
 function revealSelected() {
   tableWrapRef.value?.querySelector<HTMLElement>('tr.selected')?.scrollIntoView({ block: 'nearest' });
 }
-defineExpose({ revealSelected });
+/** Moves the focus from the query bar to the first hit, selecting it. */
+function focusFirstRow() {
+  const first = props.hits[0];
+  if (!first) return;
+  tableWrapRef.value?.scrollTo({ top: 0 });
+  emit('select', first.hit_seq);
+  void nextTick(() => tableWrapRef.value?.querySelector<HTMLElement>('tbody tr[tabindex="0"]')?.focus());
+}
+defineExpose({ revealSelected, focusFirstRow });
 
 // Right-click opens the menu of the hit under the pointer; it leaves the selection and the detail
 // dock as they are.
@@ -122,8 +130,14 @@ const { menu: hitMenu, openFromEvent, openBelow } = useContextMenu<GlobalSearchH
 function onHitContextMenu(event: MouseEvent, hit: GlobalSearchHit) {
   openFromEvent(event, hit);
 }
-/** The ContextMenu key and Shift+F10 open the focused row's menu below it. */
+/** The ContextMenu key and Shift+F10 open the focused row's menu below it; ↑ on the first row goes
+ *  back to the query bar. */
 function onRowKeydown(event: KeyboardEvent, hit: GlobalSearchHit) {
+  if (event.key === 'ArrowUp' && hit === props.hits[0]) {
+    event.preventDefault();
+    emit('focus-query');
+    return;
+  }
   if (!isContextMenuKey(event)) return;
   event.preventDefault();
   openBelow(event.currentTarget as Element, hit);

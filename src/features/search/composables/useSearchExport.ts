@@ -4,7 +4,7 @@ import { onScopeDispose, ref, watch } from 'vue';
 import { save } from '@tauri-apps/plugin-dialog';
 import { globalSearchExport, type GlobalSearchDistinct, type GlobalSearchHistoryEntry } from '../../../lib/ipc/search';
 import { notifyError, notifyExportSuccess } from '../../../composables/useToast';
-import { taskDisplayTitle } from '../model/searchResults';
+import { querySummary } from '../model/searchQuery';
 import type { ImageId } from '../../../lib/ipc/ids';
 interface SearchExportOptions {
   imageId: () => ImageId; selectedTask: () => GlobalSearchHistoryEntry | null;
@@ -15,19 +15,17 @@ export function useSearchExport(options: SearchExportOptions) {
   let generation = 0;
   let disposed = false;
   const current = (captured: number) => !disposed && captured === generation;
-  async function exportResults() {
-    const task = options.selectedTask();
-    if (!task || exporting.value || disposed) return;
+  /** Exports the hits of `task` as CSV, narrowed as given. */
+  async function exportHits(task: GlobalSearchHistoryEntry, keyword: string | undefined, distinct: GlobalSearchDistinct) {
+    if (exporting.value || disposed) return;
     const captured = ++generation;
     const imageId = options.imageId();
-    const keyword = options.keyword() || undefined;
-    const distinct = options.distinct();
     // The chooser is part of the operation: repeated clicks cannot start two exports.
     exporting.value = true;
     try {
       const destination = await save({
         title: tr("导出全局搜索结果"),
-        defaultPath: tr("全局搜索-{0}.csv", { 0: taskDisplayTitle(task.keywords, task.regexes, tr).slice(0, 24) }),
+        defaultPath: tr("全局搜索-{0}.csv", { 0: querySummary(task.patterns, tr).slice(0, 24) }),
         filters: [{ name: 'CSV', extensions: ['csv'] }]
       });
       if (!destination || !current(captured)) return;
@@ -37,7 +35,16 @@ export function useSearchExport(options: SearchExportOptions) {
     } catch (error) { if (!disposed) notifyError(tr("导出失败"), String(error)); }
     finally { if (current(captured)) exporting.value = false; }
   }
+  /** The selected search's hits under the table's filters and deduplication. */
+  async function exportResults() {
+    const task = options.selectedTask();
+    if (task) await exportHits(task, options.keyword() || undefined, options.distinct());
+  }
+  /** Every hit of a search, from its record. */
+  async function exportTask(task: GlobalSearchHistoryEntry) {
+    await exportHits(task, undefined, 'none');
+  }
   watch([options.imageId, () => options.selectedTask()?.search_id], () => { generation++; exporting.value = false; }, { flush: 'sync' });
   onScopeDispose(() => { disposed = true; generation++; });
-  return { exporting, exportResults };
+  return { exporting, exportResults, exportTask };
 }

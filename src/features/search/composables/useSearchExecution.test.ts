@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { effectScope, nextTick, ref, type EffectScope } from 'vue';
 import { useSearchExecution } from './useSearchExecution';
-import { buildSearchOptions, createSearchDraft } from '../model/searchConfiguration';
+import { createQuery, searchOptionsOf } from '../model/searchQuery';
 import type { GlobalSearchSummary } from '../../../lib/ipc/search';
 const calls = vi.hoisted(() => ({ start: vi.fn(), subscribe: vi.fn(), cleanup: vi.fn(), error: vi.fn(), info: vi.fn() }));
 vi.mock('../../../lib/ipc/search', () => ({ globalSearchStart: calls.start, onGlobalSearchProgress: calls.subscribe }));
@@ -16,7 +16,7 @@ beforeEach(() => { vi.resetAllMocks(); vi.useFakeTimers(); image.value = 'a'; se
 afterEach(() => { scope?.stop(); vi.useRealTimers(); });
 it('does not refresh a new A→B→A view when an old search completes', async () => {
   const completion = deferred<GlobalSearchSummary>(); calls.start.mockReturnValueOnce(completion.promise);
-  const execution = setup(); execution.startSearch(buildSearchOptions(createSearchDraft()));
+  const execution = setup(); execution.startSearch(searchOptionsOf(createQuery()));
   expect(calls.start.mock.calls[0][0].imageId).toBe('a');
   image.value = 'b'; image.value = 'a'; completion.resolve({ status: 'cancelled', record_count: 1 } as GlobalSearchSummary);
   await settle(); await vi.advanceTimersByTimeAsync(500);

@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { translate } from '../../../i18n/translate';
 import type { GlobalSearchHit } from '../../../lib/ipc/search';
 import {
   centerSearchContext,
@@ -7,9 +6,7 @@ import {
   formatSearchFileSize,
   highlightSearchPattern,
   hitContextAnchor,
-  parseSearchPatterns,
   sourceKindLabel,
-  taskDisplayTitle,
 } from './searchResults';
 
 const hit: GlobalSearchHit = {
@@ -52,18 +49,6 @@ describe('global search presentation helpers', () => {
     expect(sourceKindLabel('diskgap')).toBe('分区间隙');
   });
 
-  it('builds task titles with keywords first and regex tail', () => {
-    expect(taskDisplayTitle(['password'], [])).toBe('password');
-    expect(taskDisplayTitle(['a', 'b'], ['\\d{4}'])).toBe('a、b + /\\d{4}');
-    expect(taskDisplayTitle([], ['\\d+', '[x'])).toBe('/\\d+ 等 2 条');
-    expect(taskDisplayTitle(['a', 'b'], ['\\d+', '[x'], (message, params) => translate(message, 'en', params))).toBe('a, b + /\\d+ and 2 more');
-  });
-
-  it('parses newline and comma separated patterns while preserving order', () => {
-    expect(parseSearchPatterns('password\n token，secret, password')).toEqual([
-      'password', 'token', 'secret',
-    ]);
-  });
 
   it('anchors a hit where the backend cut its context', () => {
     expect(hitContextAnchor(hit)).toBe(64);

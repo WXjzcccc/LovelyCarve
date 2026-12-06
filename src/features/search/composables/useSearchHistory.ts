@@ -1,16 +1,18 @@
 
 import { tr } from '../../../composables/useLocale';
 import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue';
-import { globalSearchHistoryDelete, globalSearchHistoryList, type GlobalSearchHistoryEntry, type GlobalSearchProgress } from '../../../lib/ipc/search';
+import { globalSearchHistoryDelete, globalSearchHistoryList, globalSearchHistoryPin, type GlobalSearchHistoryEntry, type GlobalSearchProgress } from '../../../lib/ipc/search';
 import { taskCancel } from '../../../lib/ipc/taskRuntime';
 import { confirm } from '../../../composables/useConfirm';
+import { usePersistedRef } from '../../../composables/usePersistedRef';
 import { notifyError, notifyInfo } from '../../../composables/useToast';
-import { taskDisplayTitle } from '../model/searchResults';
+import { querySummary } from '../model/searchQuery';
 import { searchProgressPercent } from '../model/searchTaskView';
 import type { ImageId } from '../../../lib/ipc/ids';
 
 export function useSearchHistory(options: { imageId: () => ImageId }) {
-  const historyVisible = ref(false);
+  // Open by default; a collapsed panel stays collapsed.
+  const historyVisible = usePersistedRef('lovelycarve.search.historyVisible', true);
   const tasks = shallowRef<GlobalSearchHistoryEntry[]>([]);
   const loadingTasks = ref(false);
   const historyError = ref('');
@@ -47,14 +49,9 @@ export function useSearchHistory(options: { imageId: () => ImageId }) {
     if (selectedRunning.value) return filesDoneLabel.value;
     return (selectedTask.value?.files_scanned ?? 0).toLocaleString();
   });
-  /**
-   * Show keywords before regexes in the header, up to four patterns. Fold the rest into +N.
-   */
+  /** The selected search's patterns in order, up to four; the rest fold into +N. */
   const selectedPatterns = computed(() => {
-    const task = selectedTask.value;
-    const patterns = task
-      ? [...task.keywords.map(text => ({ text, regex: false })), ...task.regexes.map(text => ({ text, regex: true }))]
-      : [];
+    const patterns = selectedTask.value?.patterns ?? [];
     return { visible: patterns.slice(0, 4), hidden: Math.max(0, patterns.length - 4) };
   });
   const matchedFileCountLabel = computed(() =>
@@ -80,7 +77,6 @@ export function useSearchHistory(options: { imageId: () => ImageId }) {
       for (const id of runningProgress.keys()) {
         if (!entries.some(task => task.search_id === id && task.status === 'running')) runningProgress.delete(id);
       }
-      if (entries.some(entry => !tasks.value.some(task => task.search_id === entry.search_id))) historyVisible.value = true;
       tasks.value = entries;
       selectedSearchId.value = selectSearchId && entries.some(task => task.search_id === selectSearchId)
         ? selectSearchId
@@ -107,7 +103,7 @@ export function useSearchHistory(options: { imageId: () => ImageId }) {
     const imageId = options.imageId();
     const confirmed = await confirm({
       title: tr("删除整次搜索"),
-      message: tr("将删除「{0}」任务及其全部命中记录，且不可恢复。", { 0: taskDisplayTitle(task.keywords, task.regexes, tr) }),
+      message: tr("将删除「{0}」任务及其全部命中记录，且不可恢复。", { 0: querySummary(task.patterns, tr) }),
       confirmText: tr("删除搜索"), danger: true
     });
     if (!confirmed || !current(context) || deletingTaskId.value !== null) return;
@@ -124,6 +120,18 @@ export function useSearchHistory(options: { imageId: () => ImageId }) {
       }
     } catch (error) { if (valid()) notifyError(tr("删除搜索任务失败"), String(error)); }
     finally { if (valid()) deletingTaskId.value = null; }
+  }
+  /** Pins a search, which keeps it whatever the number of searches, or unpins it. */
+  async function togglePin(task: GlobalSearchHistoryEntry) {
+    if (disposed) return;
+    const context = contextGeneration;
+    const imageId = options.imageId();
+    try {
+      await globalSearchHistoryPin({ imageId, searchId: task.search_id, pinned: !task.pinned });
+      if (current(context)) await refreshTasks();
+    } catch (error) {
+      if (current(context)) notifyError(task.pinned ? tr("取消固定失败") : tr("固定搜索失败"), String(error));
+    }
   }
   async function cancelSelectedTask() {
     const taskId = selectedSearchId.value;
@@ -152,6 +160,6 @@ export function useSearchHistory(options: { imageId: () => ImageId }) {
     historyVisible, tasks, loadingTasks, historyError, selectedSearchId, deletingTaskId, cancelling, runningProgress,
     selectedTask, selectedRunning, selectedProgress, progressPercent, filesDoneLabel, filesTotalLabel,
     totalMatchesLabel, scannedLabel, selectedPatterns, matchedFileCountLabel, searchStatusTone,
-    refreshTasks, selectTask, acceptProgress, deleteTask, cancelSelectedTask
+    refreshTasks, selectTask, acceptProgress, deleteTask, togglePin, cancelSelectedTask
   };
 }
