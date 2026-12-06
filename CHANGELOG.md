@@ -58,6 +58,7 @@
 - 从源码构建时，justfile 的配方由 182 个精简为 67 个：各 vendored crate 专用的测试、Clippy 与夹具配方并入 `just test-vendor <目录>` 和 `just clippy-vendor <目录>`。`test-vendor` 现在运行该 crate 的全部测试（此前只运行库测试）；`clippy-vendor` 检查全部目标，警告默认只报告，追加 `-- -D warnings` 时才算失败。夹具与 oracle 脚本直接用 `python scripts/…` 运行，`fmt-python` 并入 `fmt`，`bench-volume-index` 改为 `just run-example-fast benchmark_volume_index`。各格式文档写明了对应命令与参数。
 - CLI 代理技能改为用 `--jq` 读取结果：只取这一步需要的条目、字段、计数或 ID，保留 `nextCursor`、`truncated` 等分页标记，不再把整页输出交给 `ConvertFrom-Json` 或外部 jq。查找、内容搜索、SQLite、插件分析、时间线、哈希与 `rpc --list` 的示例都改用 `--jq`，并按真实输出核对过字段；`text` 用 `--jq` 一并输出编码、`hadErrors` 与 `nextOffset`；PVE 版本先搜索 dpkg 记录的起点再逐条解码，不再分页读完整个状态文件。另说明 Windows PowerShell 5.1 中 jq 字符串的引号写法。
 - CLI `evidence show` 的文本输出改用中文标签，列出逻辑大小、逻辑扇区大小（字节）、分区表、磁盘标识与分区数，分区表给出起始扇区、结束扇区、扇区数与 GUID，EWF 采集信息按桌面端的名称列出；`--json` 新增 `partitionCount`。
+- GitHub Release 上的插件包改为每个平台一个压缩包 `lovelycarve-plugins-v<版本>-<平台>.zip`（平台名与 CLI 包相同），内含该平台的全部 `.lcpkg`：`linuxinfo` 与 iOS 分析插件。此前逐个列出，十个 iOS 插件加入后每个版本会有 66 个插件包。
 
 ### Fixed
 

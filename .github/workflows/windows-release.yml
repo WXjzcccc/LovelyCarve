@@ -39,7 +39,7 @@ jobs:
           pattern: lovelycarve-*
           path: release-assets
           merge-multiple: true
-      - name: Verify packages and write checksums
+      - name: Verify the packages
         shell: bash
         working-directory: release-assets
         env:
@@ -75,8 +75,6 @@ jobs:
           for file in "${assets[@]}"; do test -s "$file"; done
           files=(*)
           test "${#files[@]}" -eq "${#assets[@]}"
-          sha256sum -- "${assets[@]}" > SHA256SUMS.txt
-          sha256sum --check SHA256SUMS.txt
       # The plugin market reads each package's platform from its library
       # header: every version must list all six platforms, each under the
       # file pack-plugins named for it.
@@ -121,6 +119,36 @@ jobs:
               exit 1
             fi
           done
+      # The release carries one archive of plugin packages per platform, named
+      # like the CLI packages, instead of every package on its own.
+      - name: Archive the plugin packages by platform and write checksums
+        shell: bash
+        working-directory: release-assets
+        env:
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          shopt -s nullglob
+          declare -A names=(
+            [windows-x86_64]=win-x64 [windows-aarch64]=win-arm64
+            [macos-aarch64]=macos-arm64 [macos-x86_64]=macos-x64
+            [linux-x86_64]=linux-x64 [linux-aarch64]=linux-arm64
+          )
+          stage=$(mktemp -d)
+          for platform in "${!names[@]}"; do
+            name="lovelycarve-plugins-v${VERSION}-${names[$platform]}"
+            plugins=(*-"${platform}".lcpkg)
+            test "${#plugins[@]}" -ge 1
+            mkdir "$stage/$name"
+            mv -- "${plugins[@]}" "$stage/$name/"
+            archive="$PWD/$name.zip"
+            (cd "$stage" && zip -q -r -X "$archive" "$name")
+            test "$(unzip -Z1 "$name.zip" | grep -c '\.lcpkg$')" -eq "${#plugins[@]}"
+          done
+          left=(*.lcpkg)
+          test "${#left[@]}" -eq 0
+          files=(*)
+          sha256sum -- "${files[@]}" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
       - name: Publish GitHub Release
         if: github.ref_type == 'tag'
         shell: bash
@@ -136,7 +164,7 @@ jobs:
           - **macOS 15+**: desktop DMG and CLI tarball for Apple Silicon and for Intel. Intel builds cannot identify file types, because ONNX Runtime publishes no x86_64 macOS library. Apps are ad-hoc signed without Apple notarization, so Gatekeeper may ask for approval in Privacy & Security.
           - **Linux x64 and ARM64** (glibc 2.39+, such as Ubuntu 24.04): desktop AppImage, which needs FUSE 2, and CLI tarball.
 
-          Every platform also has a Python wheel for CPython 3.10+, published to PyPI as \`lovelycarve\` (\`pip install lovelycarve\`), and a \`.lcpkg\` package of each bundled plugin (\`<plugin>-<version>-<platform>.lcpkg\`) that installs in the plugin settings or with \`lovelycarve-cli plugin install\`.
+          Every platform also has a Python wheel for CPython 3.10+, published to PyPI as \`lovelycarve\` (\`pip install lovelycarve\`), and one archive of its plugin packages (\`lovelycarve-plugins-v<version>-<platform>.zip\`): \`linuxinfo\`, which the desktop app bundles, and the iOS analysis plugins. Unpack it and install a \`.lcpkg\` in the plugin settings or with \`lovelycarve-cli plugin install\`.
 
           Read-only mounts work on Windows x64 and ARM64 with [Dokany 2](https://github.com/dokan-dev/dokany/releases/latest) installed. Windows binaries are unsigned.
 
