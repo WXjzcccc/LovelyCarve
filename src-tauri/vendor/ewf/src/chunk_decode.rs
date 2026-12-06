@@ -20,8 +20,8 @@ const STORED_HEADROOM: u64 = 1024 * 1024;
 /// Largest chunk the decoder accepts.
 const MAX_DECODED_CHUNK: u64 = 128 * 1024 * 1024;
 
-/// Buffers larger than this are freed instead of kept for the next decode, so
-/// a thread retains at most two of them.
+/// A stored-bytes buffer larger than this is freed instead of kept for the
+/// next decode, which bounds what a thread retains.
 const MAX_KEPT_BUFFER: usize = 256 * 1024;
 
 /// Largest buffer a thread keeps for the stored bytes of a bulk run.
@@ -32,9 +32,6 @@ thread_local! {
     static STORED: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
     /// This thread's buffer for the stored bytes of a bulk run of chunks.
     static RUN: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
-    /// A page the chunk LRU evicted, reused by this thread's next cached
-    /// decode, so a steady stream of small reads allocates no page memory.
-    static SPARE_PAGE: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
     /// This thread's zlib inflater, reset for every chunk. A new inflater
     /// allocates its state and 32 KiB window each time (one block of about
     /// 45 KiB with the zlib-rs backend). With many threads decoding chunks
@@ -64,21 +61,6 @@ pub(crate) fn with_run<T>(operation: impl FnOnce(&mut Vec<u8>) -> T) -> T {
         RUN.with(|cell| cell.set(run));
     }
     result
-}
-
-/// A page of `len` bytes for a cached decode: this thread's spare page when it
-/// has one. Its previous contents are overwritten by a successful decode.
-pub(crate) fn take_page(len: usize) -> Vec<u8> {
-    let mut page = SPARE_PAGE.with(Cell::take);
-    page.resize(len, 0);
-    page
-}
-
-/// Keep an evicted page for this thread's next cached decode.
-pub(crate) fn recycle_page(page: Vec<u8>) {
-    if page.capacity() <= MAX_KEPT_BUFFER {
-        SPARE_PAGE.with(|cell| cell.set(page));
-    }
 }
 
 /// The chunk's declared on-disk size, refused before any allocation when it

@@ -45,7 +45,7 @@ Local changes:
   in one lookup per table section.
 - Keep LRU pages as `Arc<Vec<u8>>`, so a hit copies only the requested bytes
   instead of cloning the 32 KiB page; the page the LRU evicts is released after
-  the lock and reused by that thread's next miss.
+  the lock and decoded into by a later miss (see the chunk cache below).
 - Open path-based segments as `SegmentSource::Named` (`SegmentFile`). Windows
   serialises reads on one synchronous file object even when each read carries
   its own offset, which capped concurrent 64 KiB readers of a shared reader at
@@ -53,8 +53,7 @@ Local changes:
   reopens its path for another handle only when all its handles are busy (at
   most eight at first, 32 now; see below), and only while the file keeps the
   length, modification and creation time seen at open. Other platforms keep
-  one descriptor. Recycled page and stored-byte buffers larger than 256 KiB
-  are freed, not kept.
+  one descriptor. A thread keeps stored-byte buffers of at most 256 KiB.
 - Keep concurrent readers out of each other's way (a scan with a reader per
   core). One zlib inflater per thread is reset for each chunk: a new inflater
   allocates its state and window, one block of about 45 KiB with `zlib-rs`,
@@ -112,6 +111,36 @@ Local changes:
   miss evicts is decoded into again instead of being freed (unless the LRU
   holds it too), and a reader holds at most two such chunks (32 MiB with
   16 MiB chunks).
+- Decode each chunk once for every thread reading through one reader, and let
+  the chunk cache lend the decode buffers (`ChunkCache` in
+  `src/reader/chunk_cache.rs`). A thread that misses a chunk another thread is
+  decoding waits for that decode instead of decoding it again. A finished
+  decode that pushes the least recently used page out of the full LRU keeps
+  that page, when no reader holds it any more, for a later miss to decode into,
+  and the buffer a cached decode reads the stored bytes into is lent and taken
+  back the same way (at most four of each). Before, a thread kept the evicted
+  page and its stored-bytes buffer for its own next miss only up to 256 KiB, so
+  with 16 MiB chunks every miss allocated, faulted in and freed a 16 MiB page
+  and a buffer of several MiB. The host's global search shares one reader
+  across its workers on images whose chunks are larger than its scan window:
+  on a 20 GiB server E01 with 16 MiB chunks, 32 workers with readers of their
+  own decoded about 11 600 chunks (552 distinct) and committed 70 GiB; one
+  shared reader decodes about 1 700 and commits 3 GiB. Bulk reads and their
+  kept pages are unchanged, and so is the capacity a reader is opened with
+  (128 chunks in the host).
+  `tests/bulk_reads.rs` checks that threads missing one chunk through one
+  reader read its stored bytes once.
+- Let a scan grow the chunk cache while it runs
+  (`EwfReader::hold_cache_capacity`, which returns a `CacheHold`). While a
+  hold lives, the LRU keeps at least the chunks it asked for; overlapping
+  holds keep the largest capacity, and after the last one the LRU is back at
+  the capacity the reader was opened with and frees the pages beyond it.
+  The host's global search holds 256 chunks (at most 4 GiB) while its workers
+  share a reader: on the server E01 above the search then reads 2.6 GiB of the
+  image instead of 8.5 GiB and takes 2.9 s instead of 5.5 s, committing
+  4.9 GiB instead of 3.1 GiB. `tests/bulk_reads.rs` checks that a held reader
+  decodes each chunk once and that only the most recently used pages stay once
+  the hold is dropped.
 
 Run `just test-vendor ewf` from the repository root. Adapter tests are part of `just test`.
 Large external corpus tests remain opt-in via EWF_TEST_CORPUS; they are not claimed

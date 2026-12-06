@@ -421,6 +421,69 @@ impl ImageSource {
         }
     }
 
+    /// Reads shorter than this are served from a cache of decoded units that
+    /// every thread reading through this source shares (the chunk cache of
+    /// an E01); longer reads decode what they cover for themselves. `None`
+    /// for sources without such a cache.
+    pub(super) fn shared_cache_read_limit(&self) -> Option<usize> {
+        match self {
+            Self::Ewf { .. } => Some(ewf::BULK_READ_BYTES),
+            Self::Indexed { .. }
+            | Self::Raw { .. }
+            | Self::SplitRaw { .. }
+            | Self::Cue { .. }
+            | Self::Vmdk { .. }
+            | Self::Qcow2 { .. }
+            | Self::Phdi { .. }
+            | Self::Vdi { .. }
+            | Self::VhdFamily { .. }
+            | Self::Dmg { .. }
+            | Self::Pmfx { .. }
+            | Self::Assembled { .. }
+            | Self::Docker { .. }
+            | Self::Tar { .. }
+            | Self::Zip { .. }
+            | Self::Sevenz { .. }
+            | Self::Ad1 { .. }
+            | Self::Block { .. }
+            | Self::Folder { .. }
+            | Self::Ldplayer { .. }
+            | Self::NestedRaw { .. }
+            | Self::NestedQcow2 { .. } => None,
+        }
+    }
+
+    /// Let the shared cache of decoded units (see
+    /// [`Self::shared_cache_read_limit`]) keep at least `units` of them until
+    /// the returned hold is dropped; `None` for sources without such a cache.
+    pub(super) fn hold_shared_cache(&self, units: usize) -> Option<ewf::CacheHold<'_>> {
+        match self {
+            Self::Ewf { reader, .. } => Some(reader.hold_chunk_cache(units)),
+            Self::Indexed { .. }
+            | Self::Raw { .. }
+            | Self::SplitRaw { .. }
+            | Self::Cue { .. }
+            | Self::Vmdk { .. }
+            | Self::Qcow2 { .. }
+            | Self::Phdi { .. }
+            | Self::Vdi { .. }
+            | Self::VhdFamily { .. }
+            | Self::Dmg { .. }
+            | Self::Pmfx { .. }
+            | Self::Assembled { .. }
+            | Self::Docker { .. }
+            | Self::Tar { .. }
+            | Self::Zip { .. }
+            | Self::Sevenz { .. }
+            | Self::Ad1 { .. }
+            | Self::Block { .. }
+            | Self::Folder { .. }
+            | Self::Ldplayer { .. }
+            | Self::NestedRaw { .. }
+            | Self::NestedQcow2 { .. } => None,
+        }
+    }
+
     /// Whether every read goes to a file or a device by itself, with no cache
     /// or mapping that keeps the bytes next to it for the following one.
     pub(super) fn is_uncached(&self) -> bool {

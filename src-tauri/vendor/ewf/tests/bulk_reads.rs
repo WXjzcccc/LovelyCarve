@@ -501,6 +501,81 @@ fn small_reads_take_large_chunks_from_the_kept_pages() -> Result<(), Box<dyn std
 }
 
 #[test]
+fn threads_missing_one_chunk_decode_it_once() -> Result<(), Box<dyn std::error::Error>> {
+    // Threads sharing one reader start in the same large chunk at once: one
+    // of them decodes it, the others wait for that decode.
+    let media = large_chunk_media();
+    let image = encase_image(&media, LARGE_CHUNK_SECTORS, &[2], None)?;
+    let (source, reader) = open_logged(&image)?;
+    let threads = 8;
+    let start = std::sync::Barrier::new(threads);
+    std::thread::scope(|scope| {
+        for thread in 0..threads {
+            let (reader, media, start) = (&reader, &media, &start);
+            scope.spawn(move || {
+                let offset = LARGE_CHUNK + thread * 64 * 1024 + 512;
+                let mut small = vec![0; 64 * 1024];
+                start.wait();
+                assert_eq!(
+                    reader.read_at(&mut small, offset as u64).unwrap(),
+                    small.len()
+                );
+                assert!(
+                    small[..] == media[offset..offset + small.len()],
+                    "offset={offset}"
+                );
+            });
+        }
+    });
+    assert_eq!(
+        source.take_reads_of(&image.chunk_offsets),
+        vec![0, 1, 0, 0, 0]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_held_cache_capacity_keeps_more_chunks_until_dropped() -> Result<(), Box<dyn std::error::Error>>
+{
+    let media = large_chunk_media();
+    let image = encase_image(&media, LARGE_CHUNK_SECTORS, &[2], None)?;
+    let source = LoggedSource::new(image.bytes.clone());
+    // A reader that keeps two decoded chunks.
+    let reader =
+        EwfReader::open_sources_lazy(vec![ewf::SegmentSource::from_backing(source.clone())], 2, 8)?;
+    let read_chunk = |chunk: usize| -> Result<(), Box<dyn std::error::Error>> {
+        let offset = chunk * LARGE_CHUNK + 512;
+        let mut small = [0; 4096];
+        assert_eq!(reader.read_at(&mut small, offset as u64)?, small.len());
+        assert!(
+            small[..] == media[offset..offset + small.len()],
+            "offset={offset}"
+        );
+        Ok(())
+    };
+    let chunks = image.chunk_offsets.len();
+    source.take_reads_of(&[]);
+    let hold = reader.hold_cache_capacity(chunks);
+    for _ in 0..2 {
+        for chunk in 0..chunks {
+            read_chunk(chunk)?;
+        }
+    }
+    assert_eq!(source.take_reads_of(&image.chunk_offsets), vec![1; chunks]);
+    drop(hold);
+    // Back at two chunks: the two read last stay, the others are decoded
+    // again.
+    read_chunk(3)?;
+    read_chunk(4)?;
+    read_chunk(0)?;
+    assert_eq!(
+        source.take_reads_of(&image.chunk_offsets),
+        vec![1, 0, 0, 0, 0]
+    );
+    Ok(())
+}
+
+#[test]
 fn small_chunks_are_decoded_again_by_the_next_bulk_read() -> Result<(), Box<dyn std::error::Error>>
 {
     // A 32 KiB chunk two 1 MiB reads share is not kept: decoding it again

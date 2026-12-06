@@ -1,10 +1,9 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use flate2::read::ZlibDecoder;
-use lru::LruCache;
 use safe_read::{le_u32, le_u64};
 
 use crate::chunk_decode;
@@ -26,7 +25,11 @@ use crate::types::{AcquisitionError, EwfMetadata, StoredHashes};
 
 #[path = "reader/bulk.rs"]
 mod bulk;
-pub use bulk::hold_bulk_read;
+pub use bulk::{hold_bulk_read, BULK_READ_BYTES};
+#[path = "reader/chunk_cache.rs"]
+mod chunk_cache;
+pub use chunk_cache::CacheHold;
+use chunk_cache::ChunkCache;
 
 // ---------------------------------------------------------------------------
 // Positioned read (thread-safe, cursor-free)
@@ -297,8 +300,8 @@ fn maybe_zlib_decompress(raw: &[u8]) -> Result<Vec<u8>> {
 pub struct EwfReader {
     compression_method: ewf2::CompressionMethod,
     is_v2: bool,
-    // Note: LruCache does not implement Debug, so we cannot derive Debug.
-    // We provide a manual impl below.
+    // Note: the chunk cache does not implement Debug, so we cannot derive
+    // Debug. We provide a manual impl below.
     /// Ordered segment sources (loose file, in-archive sub-range, or in-RAM
     /// buffer). Path-opened segments are [`SegmentSource::Named`].
     segments: Vec<SegmentSource>,
@@ -311,11 +314,10 @@ pub struct EwfReader {
     total_size: u64,
     /// Current read position (for Read + Seek).
     position: u64,
-    /// LRU cache: `chunk_id` -> decompressed chunk data. `Mutex`-guarded so the
-    /// reader can serve positioned reads through a shared `&self` from many
-    /// threads — the cache is the only interior mutation on the read path.
-    /// Pages are shared, so a hit copies only the requested bytes.
-    cache: Mutex<LruCache<usize, Arc<Vec<u8>>>>,
+    /// LRU cache: `chunk_id` -> decompressed chunk data, shared by every
+    /// thread that serves positioned reads through `&self`. Pages are shared,
+    /// so a hit copies only the requested bytes.
+    cache: ChunkCache,
     /// Large chunks that bulk reads covered only in part, decoded whole and
     /// kept for the next bulk read. Small reads take a chunk from here before
     /// decoding it; bulk reads never touch `cache`.
@@ -691,10 +693,7 @@ impl EwfReader {
         let total_size =
             crate::logical::media_size_for(kind, total_size, chunks.len() as u64, chunk_size);
 
-        // 1 by the type's own floor rather than by a runtime assertion.
-        let cache = Mutex::new(LruCache::new(
-            std::num::NonZeroUsize::new(cache_size).unwrap_or(std::num::NonZeroUsize::MIN),
-        ));
+        let cache = ChunkCache::new(cache_size);
 
         Ok(Self {
             compression_method: ewf2::CompressionMethod::Zlib,
@@ -988,12 +987,8 @@ impl EwfReader {
             total_size = chunks.len() as u64 * chunk_size;
         }
 
-        // `unwrap_or(MIN)` expresses the same clamp as the former
-        // `.max(1).unwrap()`, but as a total conversion: a 0 cache size becomes
-        // 1 by the type's own floor rather than by a runtime assertion.
-        let cache = Mutex::new(LruCache::new(
-            std::num::NonZeroUsize::new(cache_size).unwrap_or(std::num::NonZeroUsize::MIN),
-        ));
+        // A cache size of 0 becomes 1 (see `ChunkCache::new`).
+        let cache = ChunkCache::new(cache_size);
 
         Ok(Self {
             compression_method,
@@ -1052,6 +1047,16 @@ impl EwfReader {
     #[must_use]
     pub fn is_lazy(&self) -> bool {
         matches!(self.chunks, ChunkTable::Lazy(_))
+    }
+
+    /// Let the chunk cache keep at least `chunks` decoded chunks until the
+    /// returned hold is dropped: for a scan whose threads share this reader
+    /// and together work on more chunks than the cache keeps. Overlapping
+    /// holds keep the largest capacity asked for; after the last one the
+    /// cache is back at the size it was opened with and frees the pages
+    /// beyond it.
+    pub fn hold_cache_capacity(&self, chunks: usize) -> CacheHold<'_> {
+        self.cache.hold_capacity(chunks)
     }
 
     /// Access raw chunk metadata (for testing/diagnostics). Returns an owned
@@ -1190,49 +1195,26 @@ impl EwfReader {
         })
     }
 
-    /// Read and decompress a single chunk by its index.
+    /// Read and decompress a single chunk by its index, through the chunk
+    /// cache ([`ChunkCache`](chunk_cache::ChunkCache)).
     ///
     /// Takes `&self`: the compressed bytes are fetched with a positioned read
     /// (no shared cursor) and decompressed WITHOUT holding the cache lock, so
-    /// distinct chunks decompress in parallel across threads. The lock is held
-    /// only for the brief cache probe and insert. A miss takes the page a bulk
-    /// read kept for the chunk, if there is one, instead of decoding the chunk
-    /// again; that page then enters the cache as the decode would have.
+    /// distinct chunks decompress in parallel across threads, and threads
+    /// that miss the same chunk at once decode it once. A miss takes the page
+    /// a bulk read kept for the chunk, if there is one, instead of decoding
+    /// the chunk again; that page then enters the cache as the decode would
+    /// have.
     fn read_chunk(&self, chunk_id: usize) -> Result<Arc<Vec<u8>>> {
-        // Fast path: serve from cache. Recover a poisoned lock rather than
-        // panic — a poisoned cache is still readable and a panic here would
-        // take down every concurrent reader.
-        {
-            let mut cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cached) = cache.get(&chunk_id) {
-                return Ok(Arc::clone(cached));
+        self.cache.get_or_decode(chunk_id, |spare, stored| {
+            if let Some(page) = self.peek_kept_page(chunk_id) {
+                return Ok(page);
             }
-        }
-
-        let page = match self.peek_kept_page(chunk_id) {
-            Some(page) => page,
-            None => {
-                let mut page = chunk_decode::take_page(self.page_len()?);
-                self.decode_chunk_into(chunk_id, &mut page)?;
-                Arc::new(page)
-            }
-        };
-
-        let evicted = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(chunk_id, Arc::clone(&page));
-        // Release (or reuse) the evicted page after the lock is dropped.
-        if let Some((_, evicted)) = evicted {
-            if let Ok(evicted) = Arc::try_unwrap(evicted) {
-                chunk_decode::recycle_page(evicted);
-            }
-        }
-        Ok(page)
+            let mut page = spare.unwrap_or_default();
+            page.resize(self.page_len()?, 0);
+            self.decode_chunk_with(chunk_id, &mut page, stored)?;
+            Ok(Arc::new(page))
+        })
     }
 
     /// Decompress a chunk by index WITHOUT touching the cache.
@@ -1248,20 +1230,29 @@ impl EwfReader {
     }
 
     /// Read chunk `chunk_id` with a positioned read and decode it into `page`,
-    /// which is exactly one chunk long.
+    /// which is exactly one chunk long, reading the stored bytes into this
+    /// thread's buffer.
     fn decode_chunk_into(&self, chunk_id: usize, page: &mut [u8]) -> Result<()> {
+        chunk_decode::with_stored(|stored| self.decode_chunk_with(chunk_id, page, stored))
+    }
+
+    /// [`Self::decode_chunk_into`] with the buffer for the stored bytes.
+    fn decode_chunk_with(
+        &self,
+        chunk_id: usize,
+        page: &mut [u8],
+        stored: &mut Vec<u8>,
+    ) -> Result<()> {
         let chunk = self.chunks.get(chunk_id, &self.segments)?;
         let source = self.segment_of(&chunk, chunk_id)?;
-        chunk_decode::with_stored(|stored| {
-            chunk_decode::decode_into(
-                source,
-                &chunk,
-                self.compression_method,
-                self.required_len(chunk_id),
-                page,
-                stored,
-            )
-        })
+        chunk_decode::decode_into(
+            source,
+            &chunk,
+            self.compression_method,
+            self.required_len(chunk_id),
+            page,
+            stored,
+        )
     }
 
     /// The chunk size as an in-memory page length. Open already bounds it; the
@@ -1488,8 +1479,8 @@ impl std::fmt::Debug for EwfReader {
                 "cached_chunks",
                 &self
                     .cache
-                    .try_lock()
-                    .map_or_else(|_| "<locked>".to_string(), |c| c.len().to_string()),
+                    .try_len()
+                    .map_or_else(|| "<locked>".to_string(), |len| len.to_string()),
             )
             .field("stored_md5", &self.stored_md5)
             .field("stored_sha1", &self.stored_sha1)

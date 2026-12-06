@@ -72,6 +72,53 @@ fn persistent_write_failures_fail_instead_of_dropping() {
 }
 
 #[test]
+fn only_images_with_units_larger_than_a_window_share_their_handle() {
+    const MIB: u64 = 1024 * 1024;
+    let window = ScanLayout::default().chunk_bytes;
+    let limit = MIB as usize;
+    let cases = [
+        // An E01 with 16 MiB or 2 MiB chunks: a window below its 1 MiB
+        // bulk-read size, so that every read takes its chunk from the cache,
+        // which keeps 256 chunks meanwhile.
+        (Some(16 * MIB), Some(limit)),
+        (Some(2 * MIB), Some(limit)),
+        // Chunks no larger than the window: each worker opens its own handle.
+        (Some(window as u64), Some(limit)),
+        (Some(32 * 1024), Some(limit)),
+        // No shared cache, or no decode units.
+        (Some(16 * MIB), None),
+        (None, None),
+        // Larger chunks: no more than 4 GiB of them.
+        (Some(32 * MIB), Some(limit)),
+        // A read limit above the window keeps the window.
+        (Some(64 * MIB), Some(8 * limit)),
+    ];
+    let shared: Vec<Option<SharedReads>> = cases
+        .iter()
+        .map(|&(unit, read_limit)| shared_reads(unit, read_limit, window))
+        .collect();
+    let reads = |window, cached_units| {
+        Some(SharedReads {
+            window,
+            cached_units,
+        })
+    };
+    assert_eq!(
+        shared,
+        vec![
+            reads(limit / 2, 256),
+            reads(limit / 2, 256),
+            None,
+            None,
+            None,
+            None,
+            reads(limit / 2, 128),
+            reads(window, 64),
+        ]
+    );
+}
+
+#[test]
 fn failed_hash_batches_are_retried_not_dropped() {
     let dir = tempfile::tempdir().expect("tempdir");
     let image = planted_image(dir.path(), &[]);

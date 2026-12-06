@@ -33,7 +33,7 @@ pub use error::{EwfError, Result};
 pub use parse::parse_error2_data;
 #[doc(hidden)]
 pub use reader::hold_bulk_read;
-pub use reader::{discover_segments, EwfReader};
+pub use reader::{discover_segments, CacheHold, EwfReader, BULK_READ_BYTES};
 pub use sections::{
     EwfFileHeader, EwfVolume, SectionDescriptor, TableEntry, TableHeader, EVF_SIGNATURE,
     FILE_HEADER_SIZE, SECTION_DESCRIPTOR_SIZE, TABLE_HEADER_SIZE,

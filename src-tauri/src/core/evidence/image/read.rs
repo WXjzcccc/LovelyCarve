@@ -32,6 +32,27 @@ impl DiskImage {
         !self.source.is_uncached()
     }
 
+    /// Bytes a read miss decodes at once (the chunk of an E01), whatever part
+    /// of them was asked for; `None` for sources without such units.
+    pub fn decode_unit(&self) -> Option<u64> {
+        self.source.decode_unit()
+    }
+
+    /// Reads shorter than this are served from a cache of decoded units that
+    /// every thread reading through this handle shares (the chunk cache of an
+    /// E01); longer reads decode what they cover for themselves. `None` for
+    /// sources without such a cache.
+    pub fn shared_cache_read_limit(&self) -> Option<usize> {
+        self.source.shared_cache_read_limit()
+    }
+
+    /// Let that shared cache keep at least `units` decoded units until the
+    /// returned hold is dropped, for a scan whose threads share this handle;
+    /// `None` for sources without such a cache.
+    pub fn hold_shared_cache(&self, units: usize) -> Option<impl Drop + '_> {
+        self.source.hold_shared_cache(units)
+    }
+
     /// Handle for one of several threads reading this image at once. EWF,
     /// VMDK, VHD(X) and PMFX reads already run concurrently (EWF through
     /// `&self`, the others on pooled reader instances), but a parallel scan

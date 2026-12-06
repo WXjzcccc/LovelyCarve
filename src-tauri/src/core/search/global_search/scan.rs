@@ -28,6 +28,79 @@ pub(super) fn worker_reopen_path(image: &EvidenceSession) -> Option<&Path> {
     .then_some(image.path.as_path())
 }
 
+/// Decoded units the shared cache keeps while workers share an image (see
+/// [`scan_reads`]), as long as they take no more than
+/// [`SHARED_SCAN_CACHE_BYTES`]. The workers' batches spread over more units at
+/// once than a few readers do: 32 workers on an E01 with 16 MiB chunks decoded
+/// three times as many chunks as they used with the reader's own 128, and a
+/// tenth more with 256.
+const SHARED_SCAN_CACHE_UNITS: usize = 256;
+
+/// The most decoded bytes the shared cache keeps for a scan.
+const SHARED_SCAN_CACHE_BYTES: u64 = 4 << 30;
+
+/// How workers that share the image read it (see [`scan_reads`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SharedReads {
+    /// The scan window, below the shared cache's read limit.
+    pub(super) window: usize,
+    /// Decoded units the shared cache keeps while the scan runs.
+    pub(super) cached_units: usize,
+}
+
+/// How the scan workers hold the image, the layout they read it in, and the
+/// hold that keeps a shared cache grown until it is dropped.
+///
+/// Workers usually read through handles of their own ([`worker_reopen_path`]).
+/// An image that decodes in units larger than a scan window (an E01 with
+/// 16 MiB chunks) is shared instead. Such a unit holds the content of many
+/// files, which land in different workers' batches: each worker decoded it
+/// again into a cache of its own, and caches that hold a fixed number of
+/// units grew with the unit size (32 workers on 16 MiB chunks held 64 GiB).
+/// Sharing workers read less than the shared cache's read limit at a time,
+/// so every read takes its unit from that one cache, decoded once, and the
+/// cache keeps more units while they scan ([`SHARED_SCAN_CACHE_UNITS`]).
+pub(super) fn scan_reads(
+    image: &EvidenceSession,
+) -> (Option<&Path>, ScanLayout, Option<impl Drop + '_>) {
+    let layout = ScanLayout::default();
+    let disk = image.disk_image();
+    match shared_reads(
+        disk.decode_unit(),
+        disk.shared_cache_read_limit(),
+        layout.chunk_bytes,
+    ) {
+        Some(shared) => (
+            None,
+            ScanLayout {
+                chunk_bytes: shared.window,
+                ..layout
+            },
+            disk.hold_shared_cache(shared.cached_units),
+        ),
+        None => (worker_reopen_path(image), layout, None),
+    }
+}
+
+/// How workers share an image that decodes in units larger than `window`
+/// (see [`scan_reads`]): in windows of the largest power of two below the
+/// shared cache's read limit (and no larger than `window`), with that cache
+/// grown to [`SHARED_SCAN_CACHE_UNITS`] units, or as many as fit in
+/// [`SHARED_SCAN_CACHE_BYTES`]. `None` when the workers keep handles of their
+/// own.
+pub(super) fn shared_reads(
+    decode_unit: Option<u64>,
+    cached_read_limit: Option<usize>,
+    window: usize,
+) -> Option<SharedReads> {
+    let unit = decode_unit.filter(|unit| *unit > window as u64)?;
+    let bits = cached_read_limit?.checked_sub(1)?.checked_ilog2()?;
+    Some(SharedReads {
+        window: (1usize << bits).min(window),
+        cached_units: (SHARED_SCAN_CACHE_BYTES / unit).min(SHARED_SCAN_CACHE_UNITS as u64) as usize,
+    })
+}
+
 /// The image handle a worker reads through: reopened when needed, shared
 /// otherwise.
 pub(super) fn worker_image(
@@ -59,8 +132,7 @@ fn fail_scan(
 pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<GlobalSearchSummary> {
     let started = Instant::now();
     let global_cap = params.options.global_cap.max(1) as u64;
-    let layout = ScanLayout::default();
-    let reopen_path = worker_reopen_path(params.image);
+    let (reopen_path, layout, cache_hold) = scan_reads(params.image);
     let workers = params
         .tuning
         .workers
@@ -201,6 +273,8 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
             }
         }
     });
+    // The scan is over: a shared cache goes back to its own size.
+    drop(cache_hold);
     // The final write has no later batch to retry with, so a failure fails
     // the search: it must not report completion with hits missing. A scan
     // that stopped on a full backlog still writes what it holds first.

@@ -19,8 +19,10 @@ use super::{EwfError, EwfReader, Result};
 use crate::chunk_decode::{decode_stored, stored_len, with_run};
 use crate::sections::Chunk;
 
-/// Reads of at least this many bytes are bulk reads.
-pub(super) const BULK_READ_BYTES: usize = 1024 * 1024;
+/// Reads of at least this many bytes are bulk reads; shorter reads are
+/// served from the chunk cache that every thread reading through one reader
+/// shares.
+pub const BULK_READ_BYTES: usize = 1024 * 1024;
 
 /// Upper bound on one coalesced read of stored chunk bytes (and its buffer),
 /// unless a single chunk is larger.

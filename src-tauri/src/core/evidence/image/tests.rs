@@ -586,6 +586,14 @@ fn an_e01_miss_decodes_its_whole_chunk() {
 }
 
 #[test]
+fn an_e01_chunk_cache_is_shared_and_can_be_held_larger() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ewf/tests/data/ntfs_sample.E01");
+    let image = DiskImage::open(&path).expect("open the E01 sample");
+    assert_eq!(image.shared_cache_read_limit(), Some(ewf::BULK_READ_BYTES));
+    assert!(image.hold_shared_cache(256).is_some());
+}
+
+#[test]
 fn block_cache_capacity_follows_the_bytes_a_miss_decodes() {
     const MIB: u64 = 1024 * 1024;
     assert_eq!(

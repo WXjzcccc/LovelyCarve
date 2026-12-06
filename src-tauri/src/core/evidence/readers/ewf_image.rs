@@ -191,6 +191,11 @@ impl EwfHandle {
     pub fn chunk_size(&self) -> u64 {
         self.reader.chunk_size()
     }
+    /// Let the chunk cache keep at least `chunks` decoded chunks until the
+    /// returned hold is dropped.
+    pub fn hold_chunk_cache(&self, chunks: usize) -> ewf::CacheHold<'_> {
+        self.reader.hold_cache_capacity(chunks)
+    }
     pub fn acquiry_info(&self) -> &EwfAcquiryInfo {
         &self.acquiry
     }
