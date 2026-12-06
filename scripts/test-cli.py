@@ -781,6 +781,24 @@ def test_cases(cli, root):
     again = cli.json(*scope, "grep", *words, "--name", "REPORT.*")["searches"][0]["searchId"]
     saved = [item["searchId"] for item in cli.json(*scope, "search", "ls")["items"]]
     assert again in saved and first not in saved, (first, again, saved)
+    # Presets and word lists give grep its patterns; a GBK word list reads as
+    # GBK, and its prefixed lines keep their kind.
+    words_file = root / "words.txt"
+    words_file.write_bytes("密码\nre:pass(word)?\n".encode("gbk"))
+    rows = cli.results([
+        request("presets", "search", "presets"),
+        request("preset", "grep", "--preset", "password-words", "/ev", "-i", "--encoding", "UTF-8"),
+        request("list", "grep", "-f", words_file, "/ev", "-i", "--encoding", "UTF-8"),
+    ], *scope)
+    builtin = [item for item in rows["presets"]["items"] if item["builtin"]]
+    assert len(builtin) == 25 and builtin[0]["id"] == "mobile-cn", rows["presets"]
+    assert rows["preset"]["total"] == 3, rows["preset"]
+    assert len(rows["preset"]["searches"][0]["patterns"]) == 5, rows["preset"]
+    listed_patterns = rows["list"]["searches"][0]["patterns"]
+    assert [(pattern["kind"], pattern["text"]) for pattern in listed_patterns] == [("text", "密码"), ("regex", "pass(word)?")], listed_patterns
+    assert rows["list"]["total"] == 3, rows["list"]
+    refused = cli.run("--json", *scope, "grep", "password", "/ev", "--preset", "mobile-cn", expected=1)
+    assert json.loads(refused.stderr)["error"]["code"] == "invalidInput", refused.stderr
     # grep needs a case to keep its results in.
     assert says(cli.run("--image", evidence, "grep", "password", expected=1).stderr, "案件")
 

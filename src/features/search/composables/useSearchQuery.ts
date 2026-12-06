@@ -225,6 +225,12 @@ export function useSearchQuery(options: SearchQueryOptions) {
     editing.value = null;
   }
 
+  /** The chips become `patterns`, as when a preset is taken off. */
+  function replacePatterns(patterns: SearchPattern[]) {
+    query.patterns.splice(0, query.patterns.length, ...patterns);
+    editing.value = null;
+  }
+
   /** Backspace in an empty input takes the last chip back to edit it. */
   function editLastChip(): boolean {
     if (input.value || !query.patterns.length) return false;
@@ -323,7 +329,7 @@ export function useSearchQuery(options: SearchQueryOptions) {
     query, input, inputKind, editing, flashed, checkFailed,
     inputPattern, searchPatterns, inputCheck, chipChecks, patternError, fieldErrors, fieldError,
     blockedReason, suggestsHex, action, matchesRecord,
-    checkOf, flushChecks, addPattern, commitInput, editChip, removeChip, clearChips, editLastChip,
+    checkOf, flushChecks, addPattern, commitInput, editChip, removeChip, clearChips, replacePatterns, editLastChip,
     pasteLines, toggleKind, normalizeInput, submit, loadRecord,
   };
 }

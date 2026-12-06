@@ -5,6 +5,7 @@
       ref="queryBar"
       :image-id="imageId"
       :search="search"
+      :presets="presets"
       :running="selectedRunning"
       :stopping="cancelling"
       :progress-percent="progressPercent"
@@ -88,6 +89,19 @@
           :description="historyError || undefined"
           :action-label="historyError ? tr('重试') : undefined" :action-icon="historyError ? RefreshCw : undefined" @action="history.refreshTasks()">
           <template #toolbar><button class="ui-btn ghost" :aria-pressed="historyVisible" @click="historyVisible = !historyVisible"><PanelLeft :size="14" />{{ tr("搜索记录") }}</button></template>
+          <!-- Before the first search, the presets: a click adds one to the query. -->
+          <template v-if="!historyError && !loadingTasks" #actions>
+            <div class="preset-start">
+              <section v-for="group in presets.groups.value" :key="`${group.builtin}:${group.name}`" class="preset-start-group">
+                <h3 class="preset-start-title">{{ group.builtin ? tr(group.name) : group.name }}</h3>
+                <div class="preset-start-items">
+                  <button v-for="preset in group.presets" :key="preset.id" type="button" class="ui-btn sm" :title="presetText(preset)" @click="startWithPreset(preset)">
+                    <component :is="PATTERN_KIND_ICONS[preset.patterns[0]?.kind ?? 'text']" :size="13" aria-hidden="true" />{{ preset.builtin ? tr(preset.name) : preset.name }}
+                  </button>
+                </div>
+              </section>
+            </div>
+          </template>
         </WorkspaceStartState>
       </div>
     </div>
@@ -116,10 +130,13 @@ import { useSearchExport } from '../composables/useSearchExport';
 import { useSearchFacets } from '../composables/useSearchFacets';
 import { useSearchHashes } from '../composables/useSearchHashes';
 import { useSearchVolumes } from '../composables/useSearchVolumes';
+import { useSearchPresets } from '../composables/useSearchPresets';
+import { presetText } from '../model/searchPresets';
+import { PATTERN_KIND_ICONS } from './patternIcons';
 import { copyPending, copyText } from '../../../composables/clipboard';
 import { caseLink } from '../../../lib/ipc/cases';
 import { searchOptionsOf, queryOfRecord } from '../model/searchQuery';
-import type { GlobalSearchHistoryEntry, GlobalSearchHit } from '../../../lib/ipc/search';
+import type { GlobalSearchHistoryEntry, GlobalSearchHit, SearchPreset } from '../../../lib/ipc/search';
 import type { FileLocationTarget } from '../../../lib/models/fileLocation';
 import type { ImageId } from '../../../lib/ipc/ids';
 const props = defineProps<{ imageId: ImageId; locating?: boolean }>();
@@ -171,6 +188,14 @@ const search = useSearchQuery({
   onStop: () => void cancelSelectedTask(),
 });
 const volumes = useSearchVolumes({ imageId: () => props.imageId });
+const presets = useSearchPresets();
+// The start page lists the presets; the query bar's list reads the same.
+watch(() => !selectedTask.value && !loadingTasks.value && !historyError.value, empty => { if (empty) void presets.load(); }, { immediate: true });
+/** From the start page: a preset's patterns join the query. */
+function startWithPreset(preset: SearchPreset) {
+  for (const pattern of preset.patterns) search.addPattern(pattern);
+  queryBar.value?.focusInput();
+}
 // Condition chips name partitions: the list is read with the page.
 watch(() => props.imageId, () => void volumes.ensure(), { immediate: true });
 const { exporting, exportResults, exportTask } = useSearchExport({
@@ -240,5 +265,38 @@ defineExpose({ focusQuery: () => queryBar.value?.focusInput(true) });
   display: flex;
   flex: 1;
   min-height: 0;
+}
+
+/* The presets take the width of the page, not of their widest group. */
+.search-page :deep(.ui-empty-actions:has(> .preset-start)) {
+  align-self: stretch;
+}
+
+.preset-start {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px 24px;
+  width: min(880px, 100%);
+  margin-top: 8px;
+  text-align: left;
+}
+
+.preset-start-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.preset-start-title {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.preset-start-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 </style>

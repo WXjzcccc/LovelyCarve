@@ -421,6 +421,55 @@ export function globalSearchHash(args: {
   return invokeCmd<GlobalSearchHashSummary>('global_search_hash', args);
 }
 
+/** A named group of patterns: built-in (read-only) or the user's, from `search_preset_list`. */
+export interface SearchPreset {
+  /** A built-in's name on the command line (`grep --preset`); a user preset's generated id. */
+  id: string;
+  name: string;
+  group: string;
+  patterns: SearchPattern[];
+  builtin: boolean;
+}
+
+/** A word list's text and the encoding it was read in. */
+export interface SearchWordList {
+  text: string;
+  encoding: string;
+}
+
+/** Every preset: the built-in ones, then the user's, kept in the application data directory. */
+export function searchPresetList(): Promise<SearchPreset[]> {
+  return invokeCmd<SearchPreset[]>('search_preset_list');
+}
+
+/**
+ * Save a user preset: a new one without an id, else the one with its id. The name is trimmed and
+ * required and the patterns normalized; a built-in preset is refused.
+ */
+export function searchPresetSave(args: { preset: SearchPreset }): Promise<SearchPreset> {
+  return invokeCmd<SearchPreset>('search_preset_save', args);
+}
+
+/** Delete a user preset; resolves to whether it was there. */
+export function searchPresetDelete(args: { id: string }): Promise<boolean> {
+  return invokeCmd<boolean>('search_preset_delete', args);
+}
+
+/** Add the presets of a JSON file as new user presets. */
+export function searchPresetImport(args: { source: string }): Promise<SearchPreset[]> {
+  return invokeCmd<SearchPreset[]>('search_preset_import', args);
+}
+
+/** Write the presets `ids` names to a new JSON file; resolves to how many. */
+export function searchPresetExport(args: { destination: string; ids: string[] }): Promise<number> {
+  return invokeCmd<number>('search_preset_export', args);
+}
+
+/** Read a word list, decoded by its byte order mark, else as UTF-8 when valid, else as GBK. */
+export function searchWordListRead(args: { path: string }): Promise<SearchWordList> {
+  return invokeCmd<SearchWordList>('search_word_list_read', args);
+}
+
 /** Subscribe to `global-search-progress` events and filter by `search_id` in the callback. */
 export function onGlobalSearchProgress(
   handler: Parameters<typeof onEvent<GlobalSearchProgress>>[1],

@@ -131,7 +131,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
 - `find <通配符> [--under <路径>] [--type <file|dir|symlink>] [--deleted] [--no-deleted] [--min-size <大小>] [--max-size <大小>] [--limit <limit>] [--offset <offset>]`
   按文件名查找（卷索引）
   (exit 2 when set: unindexed, unreadableDirCount, unreadableDirs.path)
-- `grep <模式> [路径] [-i|--ignore-case] [-E|--regex] [-X|--hex] [--encoding <编码>…] [--no-deleted] [--name <通配符>] [--min-size <大小>] [--max-size <大小>] [--limit <limit>]`
+- `grep [模式] [路径] [-i|--ignore-case] [-E|--regex] [-X|--hex] [--preset <标识>…] [-f|--file <词表>] [--encoding <编码>…] [--no-deleted] [--name <通配符>] [--min-size <大小>] [--max-size <大小>] [--limit <limit>]`
   在文件内容中搜索关键词、正则或十六进制字节
   (exit 2 when set: summary.readErrors, summary.truncated, unindexed, unreadableDirs.path)
 - `journal <路径> [--limit <limit>] [--cursor <游标>]`
@@ -166,6 +166,8 @@ Each entry is a command's synopsis and its description. Positional arguments com
 - `search rm <搜索ID> [--evidence <别名>]`
   删除一次搜索及其命中
   (asks first; `-y` in scripts)
+- `search presets`
+  列出搜索预设（内置与自己的），供 grep --preset 使用
 - `timeline status [--evidence <别名>]`
   构建状态、时间范围与事件类型（默认）
 - `timeline build [--evidence <别名>]`

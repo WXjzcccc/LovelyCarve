@@ -413,6 +413,7 @@ pub fn meta_of(path: &str) -> Meta {
         | "vss ls"
         | "search ls"
         | "search hits"
+        | "search presets"
         | "timeline status"
         | "carve ls"
         | "carve formats"

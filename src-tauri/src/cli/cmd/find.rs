@@ -11,7 +11,7 @@ use crate::{
         exec::Exec,
         render,
         stream::require_source,
-        types::{parse_address, Address, Parts},
+        types::{parse_address, parse_host_path, Address, HostPath, Parts},
         unreadable::Unreadable,
         workspace::{Evidence, Target},
         CliError, Output,
@@ -29,6 +29,10 @@ use crate::{
         filesystem::{
             meta_addr::{IS_DELETE_DELETED, IS_DELETE_LIVE},
             tree::unreadable::UnreadableDirectories,
+        },
+        search::{
+            keyword::keyword_pattern::{PatternKind, SearchPattern},
+            presets,
         },
     },
 };
@@ -104,10 +108,12 @@ pub struct FindArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrepArgs {
-    /// Keyword, a regular expression with `-E`, or hex bytes with `-X`.
-    #[arg(help = "关键词；加 -E 时为正则表达式，加 -X 时为十六进制")]
-    #[arg(value_name = "模式", allow_hyphen_values = true)]
-    pub pattern: String,
+    /// Keyword, a regular expression with `-E`, or hex bytes with `-X`; none with `--preset` or
+    /// `-f`, where the one positional argument is the path.
+    #[arg(help = "关键词；加 -E 时为正则表达式，加 -X 时为十六进制；用 --preset 或 -f 时不写")]
+    #[arg(value_name = "模式", allow_hyphen_values = true, required_unless_present_any = ["preset", "file"])]
+    #[serde(default)]
+    pub pattern: Option<String>,
     /// Limit the search to an evidence item, volume, directory, or file. Defaults to all evidence.
     #[arg(help = "搜索范围：检材、卷、目录或文件；默认全部检材")]
     #[arg(value_parser = parse_address, value_name = "路径")]
@@ -118,13 +124,26 @@ pub struct GrepArgs {
     pub ignore_case: bool,
     /// Match a regular expression.
     #[arg(help = "按正则表达式匹配")]
-    #[arg(short = 'E', long, conflicts_with = "hex")]
+    #[arg(short = 'E', long, conflicts_with_all = ["hex", "preset"])]
     pub regex: bool,
     /// Match hex bytes: `50 4B 03 04`, `??` for any byte, `[2-6]` to skip bytes, quoted strings.
     #[arg(help = "按十六进制匹配：50 4B 03 04，?? 为任意字节，[2-6] 跳过字节，引号内为字符串")]
-    #[arg(short = 'X', long)]
+    #[arg(short = 'X', long, conflicts_with = "preset")]
     #[serde(default)]
     pub hex: bool,
+    /// Search the patterns of a preset (`search presets` lists them); repeatable.
+    #[arg(help = "用预设的模式搜索（search presets 列出预设），可重复")]
+    #[arg(long, value_name = "标识")]
+    #[serde(default)]
+    pub preset: Vec<String>,
+    /// Search the patterns of a word list: one a line, `re:`, `hex:` or `text:` before a line gives
+    /// its kind; read as UTF-8 or UTF-16 by its byte order mark, else UTF-8, else GBK.
+    #[arg(
+        help = "用词表的模式搜索：一行一个，行首 re:、hex:、text: 指定类型；按 BOM、UTF-8、GBK 依次识别编码"
+    )]
+    #[arg(short = 'f', long, value_parser = parse_host_path, value_name = "词表")]
+    #[serde(default)]
+    pub file: Option<HostPath>,
     /// Comma-separated encodings, for example UTF-8, GBK, and UTF-16LE. Defaults to every supported encoding.
     #[arg(help = "搜索的编码，逗号分隔（如 UTF-8,GBK,UTF-16LE）；默认全部支持的编码")]
     #[arg(long, value_delimiter = ',', value_name = "编码")]
@@ -365,15 +384,65 @@ pub async fn find(exec: &Exec, args: FindArgs) -> Result<Output, CliError> {
     Ok(Output::json(value))
 }
 
+/// The patterns of a grep, and its path: with `--preset` or `-f` it writes no pattern, so its one
+/// positional argument is the path.
+fn grep_patterns(
+    exec: &Exec,
+    args: &GrepArgs,
+) -> Result<(Vec<SearchPattern>, Option<Address>), CliError> {
+    let kind = if args.hex {
+        PatternKind::Hex
+    } else if args.regex {
+        PatternKind::Regex
+    } else {
+        PatternKind::Text
+    };
+    if args.preset.is_empty() && args.file.is_none() {
+        let pattern = args
+            .pattern
+            .clone()
+            .ok_or_else(|| CliError::invalid("缺少搜索模式"))?;
+        return Ok((vec![SearchPattern::new(kind, pattern)], args.path.clone()));
+    }
+    let path = match (&args.pattern, &args.path) {
+        (Some(_), Some(_)) => {
+            return Err(CliError::invalid("用了 --preset 或 -f 就不再写模式参数"));
+        }
+        (Some(text), None) => Some(parse_address(text).map_err(CliError::invalid)?),
+        (None, path) => path.clone(),
+    };
+    let data_dir = exec.host.app_data_dir();
+    let mut patterns = Vec::new();
+    for id in &args.preset {
+        let preset = presets::find(data_dir, id)?.ok_or_else(|| {
+            CliError::new(
+                "notFound",
+                format!("没有预设 {id}：search presets 列出全部预设"),
+            )
+        })?;
+        patterns.extend(preset.patterns);
+    }
+    if let Some(file) = &args.file {
+        let list = presets::read_word_list(file.as_path())?;
+        let read = presets::patterns_of_lines(&list.text, kind);
+        if read.is_empty() {
+            return Err(CliError::invalid(format!("{} 中没有模式", file.text())));
+        }
+        patterns.extend(read);
+    }
+    Ok((patterns, path))
+}
+
 pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
     let limit = args.limit.clamp(1, 100_000);
+    let (patterns, path) = grep_patterns(exec, &args)?;
     let mut items = Vec::new();
     let mut searches = Vec::new();
     // `stopped`: the search itself did not finish or hit its own cap, so the
     // saved hits are not all there are; `more`: only --limit held back hits.
     let (mut read_errors, mut stopped, mut more, mut total) = (0u64, false, false, 0u64);
     let mut missing = Unreadable::default();
-    for (evidence, target) in scopes(exec, args.path.as_ref()).await? {
+    for (evidence, target) in scopes(exec, path.as_ref()).await? {
         let image = exec.image(&evidence.image_id).await?;
         require_source(&image)?;
         // A volume with an index of its own is searched as a volume; anything
@@ -386,15 +455,8 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
                 _ => (Vec::new(), vec![target.node_id().to_owned()]),
             },
         };
-        let kind = if args.hex {
-            "hex"
-        } else if args.regex {
-            "regex"
-        } else {
-            "text"
-        };
         let options = serde_json::from_value(json!({
-            "patterns": [{ "kind": kind, "text": args.pattern }],
+            "patterns": patterns,
             "codepages": args.encoding,
             "match_case": !args.ignore_case,
             "search_deleted": !args.no_deleted,

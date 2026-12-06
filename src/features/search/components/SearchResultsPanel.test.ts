@@ -14,6 +14,8 @@ vi.mock('../../../lib/ipc/search', () => ({
   globalSearchHash: vi.fn(), globalSearchHashTaskId: (searchId: string) => `search-hash:${searchId}`,
   globalSearchCheck: ipc.check, globalSearchHistoryPin: vi.fn(),
   globalSearchFacets: async ({ searchId }: { searchId: string }) => ({ search_id: searchId, total: 0, patterns: [], source_kinds: [], encodings: [], volumes: [] }),
+  searchPresetList: async () => [{ id: 'zip', name: 'ZIP', group: '文件特征', builtin: true, patterns: [{ kind: 'hex', text: '50 4B 03 04', label: 'ZIP' }] }],
+  searchPresetSave: vi.fn(), searchPresetDelete: vi.fn(), searchPresetImport: vi.fn(), searchPresetExport: vi.fn(), searchWordListRead: vi.fn(),
 }));
 vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildren: vi.fn(async () => []), fsSourceLocate: vi.fn() }));
 vi.mock('../../../lib/ipc/taskRuntime', () => ({ taskCancel: vi.fn(), onTaskProgress: async () => () => {} }));
@@ -197,6 +199,14 @@ it('renders an indeterminate fill when a running search has no progress total', 
   expect(document.querySelector('.query-progress.indeterminate > span')).not.toBeNull();
   expect(document.querySelector('.task-progress.indeterminate > span')).not.toBeNull();
   expect(document.querySelector('[role="progressbar"]')?.hasAttribute('aria-valuenow')).toBe(false);
+});
+
+it('lists the presets before the first search, one click adding a preset to the query', async () => {
+  await mount();
+  const preset = [...document.querySelectorAll<HTMLButtonElement>('.preset-start .ui-btn')].find(button => button.textContent?.includes('ZIP'))!;
+  expect(document.querySelector('.preset-start-title')?.textContent).toBe('文件特征');
+  preset.click(); await settle();
+  expect([...document.querySelectorAll('.query-chip:not(.condition) .query-chip-text')].map(chip => chip.textContent)).toEqual(['ZIP']);
 });
 
 it('retries an unreadable history from the landing page', async () => {

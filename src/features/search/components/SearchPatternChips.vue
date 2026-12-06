@@ -15,6 +15,8 @@
         :aria-invalid="invalidAt(index) || undefined"
         :aria-describedby="invalidAt(index) && errorIndex === index ? errorId : undefined"
         @click="emit('edit', index)"
+        @contextmenu="chipMenu.openFromEvent($event, index)"
+        @keydown="onChipKeydown($event, index)"
       >
         <component :is="PATTERN_KIND_ICONS[pattern.kind]" :size="12" aria-hidden="true" />
         <span class="query-chip-text" :class="{ mono: pattern.kind !== 'text' && !pattern.label }">{{ patternDisplay(pattern) }}</span>
@@ -43,6 +45,14 @@
       :aria-label="tr('另外 {0} 项', { 0: total - visibleCount })"
       @click="listOpen = !listOpen"
     >+{{ total - visibleCount }}</button>
+    <UiContextMenu
+      v-model:open="chipMenu.menu.open"
+      :x="chipMenu.menu.x"
+      :y="chipMenu.menu.y"
+      :entries="chipMenuEntries"
+      :label="tr('模式操作')"
+      :heading="chipMenu.menu.target !== null && patterns[chipMenu.menu.target] ? patternDisplay(patterns[chipMenu.menu.target]) : undefined"
+    />
     <UiPopover v-model:open="listOpen" :anchor="moreRef" :label="tr('全部模式与条件')" :width="380" align="end">
     <label class="ui-search chip-list-filter">
       <ListFilter :size="13" />
@@ -66,7 +76,9 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue';
-import { Eraser, ListFilter, X } from 'lucide-vue-next';
+import { BookmarkPlus, Eraser, ListFilter, Pencil, Trash2, X } from 'lucide-vue-next';
+import UiContextMenu, { type UiContextMenuEntry } from '../../../components/ui/UiContextMenu.vue';
+import { isContextMenuKey, useContextMenu } from '../../../composables/useContextMenu';
 import { tr } from '../../../composables/useLocale';
 import { joinList } from '../../../i18n/translate';
 import UiPopover from '../../../components/ui/UiPopover.vue';
@@ -91,7 +103,26 @@ const emit = defineEmits<{
   'open-condition': [condition: ConditionChip];
   'reset-condition': [id: ConditionId];
   clear: [];
+  'save-pattern': [index: number];
 }>();
+
+// A pattern chip's menu: edit it, keep it as a preset, take it off.
+const chipMenu = useContextMenu<number>();
+function onChipKeydown(event: KeyboardEvent, index: number) {
+  if (!isContextMenuKey(event)) return;
+  event.preventDefault();
+  chipMenu.openBelow(event.currentTarget as Element, index);
+}
+const chipMenuEntries = computed<UiContextMenuEntry[]>(() => {
+  const index = chipMenu.menu.target;
+  if (index === null || !props.patterns[index]) return [];
+  return [
+    { id: 'edit', label: tr('编辑'), icon: Pencil, action: () => emit('edit', index) },
+    { id: 'save', label: tr('存为预设'), icon: BookmarkPlus, action: () => emit('save-pattern', index) },
+    { kind: 'separator' },
+    { id: 'remove', label: tr('移除'), icon: Trash2, danger: true, action: () => emit('remove', index) },
+  ];
+});
 
 const rowRef = ref<HTMLElement | null>(null);
 const moreRef = ref<HTMLElement | null>(null);

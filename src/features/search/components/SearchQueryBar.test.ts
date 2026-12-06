@@ -2,11 +2,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue';
 import type { GlobalSearchHistoryEntry, GlobalSearchOptions, SearchPatternCheck } from '../../../lib/ipc/search';
+import { useSearchPresets } from '../composables/useSearchPresets';
 import { useSearchQuery } from '../composables/useSearchQuery';
 import SearchQueryBar from './SearchQueryBar.vue';
 
-const ipc = vi.hoisted(() => ({ check: vi.fn() }));
-vi.mock('../../../lib/ipc/search', () => ({ globalSearchCheck: ipc.check }));
+const ipc = vi.hoisted(() => ({ check: vi.fn(), presets: vi.fn() }));
+vi.mock('../../../lib/ipc/search', () => ({
+  globalSearchCheck: ipc.check, searchPresetList: ipc.presets, searchPresetSave: vi.fn(), searchPresetDelete: vi.fn(),
+  searchPresetImport: vi.fn(), searchPresetExport: vi.fn(), searchWordListRead: vi.fn(),
+}));
 vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildren: vi.fn(async () => []), fsSourceLocate: vi.fn() }));
 
 const searched = vi.fn<(options: GlobalSearchOptions) => void>();
@@ -48,7 +52,8 @@ async function mount() {
   const Harness = defineComponent({
     setup() {
       search = useSearchQuery({ imageId: () => 'image', selectedTask: () => selected.value, running: () => false, onSearch: searched, onStop: stopped });
-      return () => h(SearchQueryBar, { imageId: 'image', search, running: false, stopping: false, progressPercent: null, volumes: [], volumesLoading: false, volumeLabel: (key: string) => key });
+      const presets = useSearchPresets();
+      return () => h(SearchQueryBar, { imageId: 'image', search, presets, running: false, stopping: false, progressPercent: null, volumes: [], volumesLoading: false, volumeLabel: (key: string) => key });
     },
   });
   app = createApp(Harness);
@@ -85,6 +90,9 @@ beforeEach(() => {
   localStorage.clear();
   selected.value = null;
   ipc.check.mockImplementation(async (args: { options: GlobalSearchOptions }) => check(args));
+  ipc.presets.mockResolvedValue([
+    { id: 'password-words', name: '口令关键词', group: '凭据', builtin: true, patterns: [{ kind: 'text', text: 'password' }, { kind: 'text', text: '密码' }] },
+  ]);
 });
 
 afterEach(() => {
@@ -180,6 +188,26 @@ describe('query bar', () => {
     offer.click();
     await settle();
     expect(search.inputKind.value).toBe('hex');
+  });
+
+  it('adds and takes off the patterns of a preset from its list', async () => {
+    await mount();
+    await type('admin');
+    await press('Enter', { shiftKey: true });
+    const presetButton = [...document.querySelectorAll<HTMLButtonElement>('.query-row .ui-btn')].find(button => button.textContent?.includes('预设'))!;
+    presetButton.click();
+    await settle();
+    const box = () => document.querySelector<HTMLInputElement>('.preset-row input')!;
+    expect(box().checked).toBe(false);
+    box().checked = true;
+    box().dispatchEvent(new Event('change'));
+    await settle();
+    expect(chips()).toEqual(['admin', 'password', '密码']);
+    expect(box().checked).toBe(true);
+    box().checked = false;
+    box().dispatchEvent(new Event('change'));
+    await settle();
+    expect(chips()).toEqual(['admin']);
   });
 
   it('loads a selected record into an untouched draft and keeps a draft with changes', async () => {

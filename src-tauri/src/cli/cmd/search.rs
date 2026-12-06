@@ -41,6 +41,9 @@ pub enum SearchCommand {
     /// Delete a search and all its hits.
     #[command(about = "删除一次搜索及其命中")]
     Rm(SearchId),
+    /// List the search presets, built-in and the user's, for `grep --preset`.
+    #[command(about = "列出搜索预设（内置与自己的），供 grep --preset 使用")]
+    Presets,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, Serialize, Deserialize)]
@@ -181,6 +184,7 @@ pub fn path(args: &SearchArgs) -> &'static str {
         Some(SearchCommand::Export(_)) => "search export",
         Some(SearchCommand::Hash(_)) => "search hash",
         Some(SearchCommand::Rm(_)) => "search rm",
+        Some(SearchCommand::Presets) => "search presets",
     }
 }
 
@@ -337,6 +341,29 @@ pub async fn run(exec: &Exec, args: SearchArgs) -> Result<Output, CliError> {
                 json!({"searchId": id.search_id, "removed": true}),
             ))
         }
+        SearchCommand::Presets => {
+            let presets = crate::core::search::presets::list(exec.host.app_data_dir())?;
+            let items: Vec<Value> = presets
+                .into_iter()
+                .map(|preset| {
+                    let text = preset
+                        .patterns
+                        .iter()
+                        .map(|pattern| pattern.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    json!({
+                        "id": preset.id,
+                        "name": preset.name,
+                        "group": preset.group,
+                        "builtin": preset.builtin,
+                        "patterns": preset.patterns,
+                        "patternText": text,
+                    })
+                })
+                .collect();
+            Ok(Output::json(json!({ "items": items })))
+        }
     }
 }
 
@@ -351,6 +378,15 @@ pub fn render(args: &SearchArgs, value: &Value) -> Option<String> {
                 ("状态", "status"),
                 ("模式", "patternText"),
                 ("命中", "totalMatches"),
+            ],
+        )),
+        Some(SearchCommand::Presets) => Some(render::table(
+            items,
+            &[
+                ("标识", "id"),
+                ("名称", "name"),
+                ("分组", "group"),
+                ("模式", "patternText"),
             ],
         )),
         Some(SearchCommand::Hits(_)) => {

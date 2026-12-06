@@ -46,6 +46,14 @@
         ><CaseSensitive :size="16" /></button>
       </label>
       <button
+        ref="presetButton"
+        type="button"
+        class="ui-btn"
+        :aria-expanded="presetsOpen"
+        aria-haspopup="dialog"
+        @click="togglePresets"
+      ><BookMarked :size="14" />{{ tr('预设') }}</button>
+      <button
         ref="scopeButton"
         type="button"
         class="ui-btn"
@@ -79,11 +87,38 @@
       @open-condition="openCondition"
       @reset-condition="id => resetCondition(search.query, id)"
       @clear="clearAll"
+      @save-pattern="index => savePatterns([search.query.patterns[index]])"
     />
     <p v-if="errorText" :id="errorId" class="ui-field-error query-error" role="alert"><CircleAlert :size="12" />{{ errorText }}</p>
     <div v-if="running" class="query-progress ui-progress" :class="{ indeterminate: progressPercent === null }" role="progressbar" :aria-label="tr('搜索进度')" :aria-valuenow="progressPercent ?? undefined" aria-valuemin="0" aria-valuemax="100">
       <span :style="progressPercent === null ? undefined : { width: `${progressPercent}%` }"></span>
     </div>
+    <SearchPresetPopover
+      v-model:open="presetsOpen"
+      :anchor="presetButton"
+      :groups="presets.groups.value"
+      :patterns="search.searchPatterns.value"
+      :loading="presets.loading.value"
+      :failed="presets.failed.value"
+      @toggle="togglePreset"
+      @save-current="savePatterns(search.searchPatterns.value)"
+      @import-list="importWordList"
+      @manage="manage(null)"
+      @copy="copyPreset"
+      @edit="manage"
+      @delete="preset => void presets.remove(preset)"
+    />
+    <SearchPresetDialog
+      ref="presetDialog"
+      v-model:open="dialogOpen"
+      :user-presets="presets.userPresets.value"
+      :initial="dialogInitial"
+      :saving="savingPreset"
+      @save="savePreset"
+      @delete="preset => void presets.remove(preset)"
+      @import="void presets.importFile()"
+      @export="ids => void presets.exportPresets(ids)"
+    />
     <SearchScopePopover
       ref="scopePanel"
       v-model:open="scopeOpen"
@@ -99,20 +134,25 @@
 
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue';
-import { Binary, CaseSensitive, CircleAlert, Loader2, RotateCcw, Search, SlidersHorizontal, Square } from 'lucide-vue-next';
+import { Binary, BookMarked, CaseSensitive, CircleAlert, Loader2, RotateCcw, Search, SlidersHorizontal, Square } from 'lucide-vue-next';
 import { tr } from '../../../composables/useLocale';
 import type { ImageId } from '../../../lib/ipc/ids';
-import type { SearchPatternKind } from '../../../lib/ipc/search';
+import type { SearchPattern, SearchPatternKind, SearchPreset } from '../../../lib/ipc/search';
 import { PATTERN_KINDS, conditionChips, patternKindLabel, resetCondition, type ConditionChip, defaultScope } from '../model/searchQuery';
 import type { useSearchQuery } from '../composables/useSearchQuery';
+import type { useSearchPresets } from '../composables/useSearchPresets';
 import type { SearchVolume } from '../composables/useSearchVolumes';
+import { draftPreset, withoutPreset } from '../model/searchPresets';
 import SearchPatternChips from './SearchPatternChips.vue';
+import SearchPresetDialog from './SearchPresetDialog.vue';
+import SearchPresetPopover from './SearchPresetPopover.vue';
 import SearchScopePopover from './SearchScopePopover.vue';
 import { PATTERN_KIND_ICONS } from './patternIcons';
 
 const props = defineProps<{
   imageId: ImageId;
   search: ReturnType<typeof useSearchQuery>;
+  presets: ReturnType<typeof useSearchPresets>;
   running: boolean;
   stopping: boolean;
   progressPercent: number | null;
@@ -127,6 +167,59 @@ const scopeButton = ref<HTMLElement | null>(null);
 const scopePanel = ref<InstanceType<typeof SearchScopePopover> | null>(null);
 const scopeOpen = ref(false);
 const errorId = useId();
+
+// ── Presets ──
+const presetButton = ref<HTMLElement | null>(null);
+const presetDialog = ref<InstanceType<typeof SearchPresetDialog> | null>(null);
+const presetsOpen = ref(false);
+const dialogOpen = ref(false);
+const dialogInitial = ref<SearchPreset | null>(null);
+const savingPreset = ref(false);
+
+function togglePresets() {
+  presetsOpen.value = !presetsOpen.value;
+  if (presetsOpen.value) void props.presets.load();
+}
+
+/** Checking a preset adds its patterns; unchecking takes them off. */
+function togglePreset(preset: SearchPreset, checked: boolean) {
+  if (checked) for (const pattern of preset.patterns) props.search.addPattern(pattern);
+  else props.search.replacePatterns(withoutPreset(props.search.query.patterns, preset));
+}
+
+/** Opens the preset manager on a preset, a draft, or (`null`) the first preset. */
+function manage(preset: SearchPreset | null) {
+  presetsOpen.value = false;
+  dialogInitial.value = preset;
+  dialogOpen.value = true;
+  void props.presets.load();
+}
+
+function savePatterns(patterns: SearchPattern[]) {
+  if (patterns.length) manage(draftPreset(patterns, patterns.length === 1 ? patterns[0].label ?? '' : ''));
+}
+
+function copyPreset(preset: SearchPreset) {
+  manage(draftPreset(preset.patterns, tr('{0} 副本', { 0: preset.builtin ? tr(preset.name) : preset.name }), preset.builtin ? '' : preset.group));
+}
+
+async function savePreset(preset: SearchPreset) {
+  savingPreset.value = true;
+  try {
+    const saved = await props.presets.save(preset);
+    if (saved) presetDialog.value?.show(saved);
+  } finally {
+    savingPreset.value = false;
+  }
+}
+
+/** The patterns of a word list join the query, in the kind the input is set to. */
+async function importWordList() {
+  presetsOpen.value = false;
+  const patterns = await props.presets.readWordList(props.search.inputKind.value);
+  for (const pattern of patterns) props.search.addPattern(pattern);
+  if (patterns.length) focusInput();
+}
 
 /** macOS keeps ⌥ letters for typing; its shortcuts add ⌘. */
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
