@@ -5,8 +5,8 @@
 <h1 align="center">LovelyCarve</h1>
 
 <p align="center">
-  <b>a forensic carver with a soft heart</b><br>
-  磁盘取证与数据恢复工具，提供桌面版、独立 CLI 和 Python 读取库
+  <b>磁盘取证引擎</b><br>
+  纯 Rust 只读解析磁盘镜像、分区、阵列、加密卷与文件系统，提供桌面版、独立 CLI、Python 读取库与插件 SDK
 </p>
 
 <p align="center">
@@ -22,18 +22,20 @@
 <p align="center">
   <a href="#下载">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
+  <a href="#引擎">引擎</a> ·
   <a href="#功能">功能</a> ·
   <a href="#界面">界面</a> ·
-  <a href="#支持的格式">支持的格式</a> ·
   <a href="#命令行">命令行</a> ·
+  <a href="#python-读取库">Python</a> ·
+  <a href="#插件">插件</a> ·
   <a href="#从源码构建">从源码构建</a> ·
   <a href="docs/README.md">文档</a>
 </p>
 
-LovelyCarve 可以在同一个案件里检查多份检材。打开磁盘镜像、物理磁盘或逻辑备份后，可以沿分区和目录浏览文件、全文检索、查看时间线，也可以校验哈希、导出证据或恢复删除的文件。读取器使用纯 Rust 实现，以只读方式打开源检材。桌面界面提供简体中文和英文，支持浅色与深色主题。
+LovelyCarve 是一个磁盘取证引擎。它把检材从外到内逐层打开：镜像容器、分区表与阵列、加密卷与快照、文件系统，直到文件、删除项、未分配空间和原始字节，每一层都由纯 Rust 读取器以只读方式读取。在这些读取器之上，引擎为每个卷建立列式索引，提供全局搜索、时间线、哈希校验与导出、文件恢复和插件分析。桌面版、独立 CLI 和 Python 读取库使用同一套读取器，桌面版与 CLI 共用案件格式。桌面界面提供简体中文和英文，支持浅色与深色主题。
 
 <p align="center">
-  <img src="docs/images/file-browser.png" alt="文件浏览：目录树、文件列表与原类型预览">
+  <img src="docs/images/file-browser.png" alt="文件浏览：从 ext4 日志找回的已删除图片直接预览">
 </p>
 
 ## 下载
@@ -60,42 +62,50 @@ macOS 应用使用 ad-hoc 签名，首次打开时可能需要在「系统设置
 
 [桌面版使用指南](docs/USAGE.md)
 
+## 引擎
+
+检材按下表的层次逐层展开，每一层都保留来源：分区保留原始表项，解密视图挂在原分区上，文件、搜索命中与分析记录都能定位回源检材。
+
+| 层次 | 支持的格式 |
+| --- | --- |
+| 镜像与证据源 | RAW / 分段 RAW、E01 / Ex01、AD1、VMDK、VHD / VHDX、QCOW2、VDI、DMG、PHDI、多轨 BIN / CUE、部分路由器固件和物理磁盘；文件夹、ZIP、7z、TAR、Docker / OCI 镜像、iOS 本地备份、小米备份和 BCP 交换数据。检材中的镜像可以直接作为检材打开，不必先导出 |
+| 分区与多盘卷 | GPT、MBR / EBR、APM、BSD 标签和 LVM2。按元数据组装 Linux md、Intel IMSM 和 SNIA DDF 阵列；载入全部成员后可组装多盘 Btrfs、bcachefs、ZFS、APFS Fusion 和跨盘 VMFS |
+| 加密与快照 | BitLocker、LUKS、VeraCrypt / TrueCrypt、FileVault 2、APFS 软件加密和加密的 iOS 备份，解锁后在原分区上读取；支持浏览 NTFS 卷影副本和 APFS 历史快照 |
+| 文件系统 | 50 余种：NTFS、FAT / exFAT、ext2 / 3 / 4、APFS、HFS+、XFS、ReFS、Btrfs、ZFS、VMFS、ISO 9660、UDF；手机与嵌入式设备常见的 F2FS、EROFS、SquashFS、UBIFS、JFFS2、YAFFS；以及 HPFS、HAMMER / HAMMER2、QNX、LittleFS 和 Xbox FATX / XTAF 等 |
+
+不同格式支持的版本、布局、读取方式与恢复范围见 [格式总览](docs/formats/README.md)。
+
+读取遵守以下约定：
+
+- **只读，读不全就报错**。检材以只读方式打开。整盘哈希、RAW 导出和解密导出必须读到末尾，短读时明确失败；源镜像的坏扇区补零时记录位置和字节数，写入哈希与导出结果，不当作原始内容。
+- **读取路径一致**。完整读取、流式读取和按范围读取返回相同的字节，格式定义的空洞读零；APFS 与 HFS+ 的透明压缩文件只解码读到的块。
+- **一次索引，离线可查**。每个卷遍历一次，写成一份不可变的列式索引，全局搜索和时间线都基于它；源镜像暂时缺失时，仍可浏览已索引的目录与元数据。读不出的目录单独列出，不会显示成空目录。
+- **结果可以追溯**。案件操作写入带哈希链的日志；搜索命中和分析来源可复制为 `lovelycarve://` 链接，在本机重新定位到案件里的文件或命中字节。
+
 ## 功能
 
-- **管理案件与审计记录**。在一个案件中登记多份检材，保存卷索引和带哈希链的操作记录。源镜像暂时缺失时，仍可浏览已索引的目录与元数据。
-- **浏览卷与文件**。识别分区、组装阵列、解锁加密卷并查看支持的快照。按文件系统能力浏览删除项、未分配空间、命名流和元数据。
+- **管理案件与审计记录**。在一个案件中登记多份检材，保存卷索引和带哈希链的操作记录；锁定的案件拒绝添加或移除检材、构建或删除卷索引等修改。
+- **浏览卷与文件**。识别分区、组装阵列、解锁加密卷并查看支持的快照。按文件系统能力列出删除项、未分配空间、命名流和元数据：FAT / exFAT 中分段存放的删除文件按簇重组，ext3 / ext4 从 jbd2 日志找回删除的文件与目录，都可以在文件列表中直接预览、哈希与导出。
 - **预览文件**。同时保留多个预览标签，也可将预览弹出为独立窗口。支持文本、十六进制、图片、音视频、PDF 和 Office 文档，以及 SQLite、Realm、KeePass KDBX、Vim 交换文件、Windows 事件日志、注册表、plist 和 PE / ELF / Mach-O 等结构化视图。SQLite 可回放 WAL、查询表并查看可恢复的删除记录。
-- **检索文件和事件**。按关键词、正则或十六进制字节跨卷搜索，内置手机号、身份证号、钱包地址与文件特征等搜索预设，按需包含删除文件和未分配空间。时间线汇集文件修改时间、NTFS USN 日志和插件事件。搜索命中和分析来源可复制为 `lovelycarve://` 链接，在本机重新定位到案件里的文件或命中字节。
-- **校验并导出证据**。核对 E01 采集哈希，计算 MD5、SHA-1、SHA-256 和 SM3，导出文件、目录、ZIP、RAW 镜像或支持的解密镜像。读取结果会报告坏区造成的补零，遇到短读时明确标记失败。
-- **恢复删除文件**。从 FAT、NTFS 和 exFAT 的删除记录尝试恢复文件，查找丢失分区，并按签名雕刻图片、文档、归档和数据库等 14 种格式。导出恢复文件时可获得 SHA-256 与来源报告。
+- **检索文件和事件**。查询栏可以混合文本、正则与十六进制模式（如 `50 4B 03 04 [26] "mimetype"`），按分区、标签、目录和文件条件限定范围，按需包含删除文件和未分配空间；内置手机号、身份证号、银联卡号、钱包地址与文件特征等 25 个搜索预设，也可导入词表。时间线汇集文件修改时间、NTFS USN 日志和插件事件。
+- **校验并导出证据**。核对 E01 采集哈希，计算 MD5、SHA-1、SHA-256 和 SM3，导出文件、目录、ZIP、RAW 镜像或支持的解密镜像。
+- **恢复删除文件**。从 FAT、NTFS 和 exFAT 的删除记录尝试恢复文件，查找丢失分区，并按签名雕刻图片、文档、归档、音频和数据库等 14 种格式。导出恢复文件时可获得 SHA-256 与来源报告。
 - **运行分析插件**。按操作系统、整个检材或所选文件运行分析器，筛选结果、导出 CSV，并从记录回到源文件。内置 `linuxinfo`，可提取 Linux 的用户、登录、网络、服务、软件和命令历史等信息；插件市场提供解析 iPhone 与 iPad 短信、微信等聊天应用、照片、浏览记录、使用痕迹和位置的 [iOS 插件](docs/IOS_PLUGINS.md)。
 
 ## 界面
 
-以下截图来自 2026 精武杯服务器取证检材（Ubuntu 22.04，E01，58 GiB）。
+以下截图来自数证杯初赛的服务器检材（Ubuntu 22.04，E01，18.6 GiB，GPT → LVM → ext4）。
 
-| 镜像信息 | SQLite 浏览与删除记录 |
+| 镜像信息 | SQLite 浏览 |
 | :---: | :---: |
-| <img src="docs/images/image-info.png" alt="镜像信息：分区布局、平台识别与完整性校验"> | <img src="docs/images/sqlite-viewer.png" alt="SQLite 浏览：表清单、行数与 WAL 回放"> |
-| 分区布局、平台识别、完整性校验与采集信息 | 浏览器历史库的表与记录，自动回放 `-wal` |
+| <img src="docs/images/image-info.png" alt="镜像信息：GPT 分区、LVM 卷组、平台识别与哈希校验"> | <img src="docs/images/sqlite-viewer.png" alt="SQLite 浏览：表清单、行数与审计记录"> |
+| GPT 分区、LVM 卷组与逻辑卷、平台识别，MD5 / SHA-1 与采集记录一致 | 数据卷中 `workbench.db` 的表、行数与审计记录 |
 | **全局搜索** | **时间线** |
-| <img src="docs/images/global-search.png" alt="全局搜索：命中列表与上下文"> | <img src="docs/images/timeline.png" alt="时间线：活动热力图与事件列表"> |
-| 13 万处命中按文件去重，查看偏移、编码与上下文 | 59 万条事件的年度热力图与明细 |
+| <img src="docs/images/global-search.png" alt="全局搜索：多模式查询与命中列表"> | <img src="docs/images/timeline.png" alt="时间线：活动热力图、事件列表与插件事件详情"> |
+| 两个关键词与一个正则一次搜索，按模式计数，列出偏移与上下文 | 7.8 万条文件与插件事件的热力图、明细与事件详情 |
 | **文件雕刻** | **插件分析** |
-| <img src="docs/images/file-carving.png" alt="文件雕刻：结果列表与预览"> | <img src="docs/images/plugin-results.png" alt="插件分析：Linux 登录记录"> |
-| 从分区扫描恢复文件，按类型筛选并预览 | `linuxinfo` 解析 wtmp 登录记录并回溯源文件 |
-
-## 支持的格式
-
-| 类别 | 常见格式与用法 |
-| --- | --- |
-| 磁盘镜像 | RAW / 分段 RAW、E01 / Ex01、AD1、VMDK、VHD / VHDX、QCOW2、VDI、DMG、PHDI，以及多轨 BIN / CUE 和部分路由器固件 |
-| 逻辑检材 | 文件夹、ZIP、7z、TAR、Docker / OCI 镜像、iOS 本地备份、小米备份和 BCP 交换数据 |
-| 分区与多盘卷 | GPT、MBR / EBR、APM、BSD 标签和 LVM2。按元数据组装 Linux md、Intel IMSM 和 SNIA DDF 阵列。载入全部成员后可组装多盘 Btrfs、bcachefs、ZFS、APFS Fusion 和跨盘 VMFS |
-| 文件系统 | NTFS、FAT / exFAT、ext2 / 3 / 4、APFS、HFS+、XFS、ReFS、Btrfs、ZFS、VMFS、ISO 9660、UDF，以及 HPFS、HAMMER / HAMMER2、QNX、LittleFS 和 Xbox FATX / XTAF 等 |
-| 加密与快照 | BitLocker、LUKS、VeraCrypt / TrueCrypt、FileVault 2、APFS 软件加密和加密的 iOS 备份。支持浏览 NTFS 卷影副本和 APFS 历史快照 |
-
-不同格式支持的版本、布局、读取方式与恢复范围见 [格式总览](docs/formats/README.md)。
+| <img src="docs/images/file-carving.png" alt="文件雕刻：按格式归类的结果与预览"> | <img src="docs/images/plugin-results.png" alt="插件分析：Linux 命令历史"> |
+| 整盘签名雕刻，按格式归类，列出偏移与置信度并预览 | `linuxinfo` 从 bash 历史中找出清除 `auth.log` 与 journal 后关机的命令 |
 
 ## 命令行
 
