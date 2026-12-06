@@ -74,6 +74,14 @@ impl<'n, 'f> NtfsNonResidentAttributeValue<'n, 'f> {
         self.stream_state.data_position()
     }
 
+    /// Returns the absolute current data seek offset within the filesystem, in bytes,
+    /// like [`Self::data_position`] but with byte 0 of the filesystem as `Some(0)`.
+    /// This is `None` if the current seek position is outside the valid range, the
+    /// attribute does not have a Data Run, or the current Data Run is a "sparse" one.
+    pub fn data_offset(&self) -> Option<u64> {
+        self.stream_state.data_offset()
+    }
+
     /// Returns an iterator over all data runs of this non-resident attribute.
     pub fn data_runs(&self) -> NtfsDataRuns<'n, 'f> {
         NtfsDataRuns::new(self.ntfs, self.data, self.position)
@@ -406,7 +414,9 @@ impl<'n, 'f> Iterator for NtfsDataRuns<'n, 'f> {
             i += vcn_byte_count as usize;
 
             // The VCN may either indicate "real" data or a sparse Data Run.
-            let position = if vcn_byte_count != 0 {
+            // Real data may start at LCN 0 (as `$Boot` does): only a missing
+            // VCN marks a sparse run.
+            let offset = if vcn_byte_count != 0 {
                 // This Data Run contains "real" data.
                 // Turn the read VCN into an absolute LCN.
                 let Some(new_lcn) = self.state.previous_lcn.checked_add(vcn) else {
@@ -417,17 +427,17 @@ impl<'n, 'f> Iterator for NtfsDataRuns<'n, 'f> {
                     }));
                 };
                 self.state.previous_lcn = new_lcn;
-                iter_try!(new_lcn.position(self.ntfs))
+                Some(iter_try!(new_lcn.offset(self.ntfs)))
             } else {
                 // This is a sparse Data Run.
-                NtfsPosition::none()
+                None
             };
 
             // Only advance after having checked for success.
             // Corrupt mapping pairs terminate after returning one error.
             self.state.offset += i;
 
-            let data_run = NtfsDataRun::new(position, allocated_size);
+            let data_run = NtfsDataRun::new(offset, allocated_size);
             Some(Ok(data_run))
         })();
         if result.as_ref().is_some_and(Result::is_err) {
@@ -452,9 +462,10 @@ pub(crate) struct DataRunsState {
 /// Keep this in mind when doing reads and seeks on data runs. You may end up on allocated but unused data.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NtfsDataRun {
-    /// Absolute position of the Data Run within the filesystem, in bytes.
-    /// This may be `NtfsPosition(None)` if this is a "sparse" Data Run.
-    position: NtfsPosition,
+    /// Absolute offset of the Data Run within the filesystem, in bytes, or
+    /// `None` for a "sparse" Data Run. A Data Run in the first cluster has
+    /// offset 0 and holds stored data.
+    offset: Option<u64>,
     /// Total allocated size of the Data Run, in bytes.
     /// The actual size used by data may be lower, but a Data Run does not know about that.
     allocated_size: u64,
@@ -463,9 +474,9 @@ pub struct NtfsDataRun {
 }
 
 impl NtfsDataRun {
-    pub(crate) fn new(position: NtfsPosition, allocated_size: u64) -> Self {
+    pub(crate) fn new(offset: Option<u64>, allocated_size: u64) -> Self {
         Self {
-            position,
+            offset,
             allocated_size,
             stream_position: 0,
         }
@@ -479,12 +490,22 @@ impl NtfsDataRun {
     /// Returns the absolute current data seek position within the filesystem, in bytes.
     /// This may be `None` if:
     ///   * The current seek position is outside the valid range, or
-    ///   * The Data Run is a "sparse" Data Run
+    ///   * The Data Run is a "sparse" Data Run, or
+    ///   * The position is byte 0 of the filesystem; [`Self::data_offset`] gives it.
     pub fn data_position(&self) -> NtfsPosition {
+        self.data_offset()
+            .map_or_else(NtfsPosition::none, NtfsPosition::new)
+    }
+
+    /// Returns the absolute current data seek offset within the filesystem, in bytes.
+    /// This is `None` only if the current seek position is outside the valid range
+    /// or the Data Run is a "sparse" Data Run.
+    pub fn data_offset(&self) -> Option<u64> {
         if self.stream_position <= self.allocated_size() {
-            self.position + self.stream_position
+            self.offset
+                .and_then(|offset| offset.checked_add(self.stream_position))
         } else {
-            NtfsPosition::none()
+            None
         }
     }
 
@@ -505,9 +526,9 @@ impl NtfsReadSeek for NtfsDataRun {
         let bytes_to_read = usize::min(buf.len(), self.remaining_len() as usize);
         let work_slice = &mut buf[..bytes_to_read];
 
-        let bytes_read = if let Some(position) = self.position.value() {
+        let bytes_read = if let Some(offset) = self.offset {
             // This Data Run contains "real" data.
-            fs.seek(SeekFrom::Start(position.get() + self.stream_position))?;
+            fs.seek(SeekFrom::Start(offset + self.stream_position))?;
             fs.read(work_slice)?
         } else {
             // This is a sparse Data Run.
@@ -562,6 +583,13 @@ impl StreamState {
         } else {
             NtfsPosition::none()
         }
+    }
+
+    /// Like [`Self::data_position`], but byte 0 of the filesystem is `Some(0)`.
+    pub(crate) fn data_offset(&self) -> Option<u64> {
+        self.stream_data_run
+            .as_ref()
+            .and_then(NtfsDataRun::data_offset)
     }
 
     /// Returns the total (used) data size of the value, in bytes.
@@ -824,6 +852,37 @@ mod tests {
     }
 
     #[test]
+    fn test_data_run_in_the_first_cluster() {
+        // `$Boot` keeps its data at LCN 0: stored bytes, not a sparse run.
+        let mut testfs1 = crate::helpers::tests::testfs1();
+        let ntfs = Ntfs::new(&mut testfs1).unwrap();
+        let boot = ntfs
+            .file(&mut testfs1, crate::KnownNtfsFileRecordNumber::Boot as u64)
+            .unwrap();
+        let data_attribute_item = boot.data(&mut testfs1, "").unwrap().unwrap();
+        let data_attribute = data_attribute_item.to_attribute().unwrap();
+        let crate::attribute_value::NtfsAttributeValue::NonResident(value) =
+            data_attribute.value(&mut testfs1).unwrap()
+        else {
+            panic!("expected nonresident $Boot data");
+        };
+        let first_data_run = value.data_runs().next().unwrap().unwrap();
+        assert_eq!(first_data_run.data_offset(), Some(0));
+
+        let mut data_attribute_value = data_attribute.value(&mut testfs1).unwrap();
+        assert_eq!(data_attribute_value.data_offset(), Some(0));
+        let mut buf = vec![0xCCu8; data_attribute_value.len() as usize];
+        let bytes_read = data_attribute_value.read(&mut testfs1, &mut buf).unwrap();
+        assert_eq!(bytes_read, buf.len());
+        // Not `assert_eq`: a difference would print the whole sector run.
+        assert!(buf == testfs1.get_ref()[..buf.len()], "$Boot data");
+        assert_eq!(&buf[3..11], b"NTFS    ");
+
+        let extents = data_attribute.data_extents(&mut testfs1).unwrap();
+        assert_eq!(extents[0].data_offset, Some(0));
+    }
+
+    #[test]
     fn test_sparse_file() {
         let mut testfs1 = crate::helpers::tests::testfs1();
         let mut ntfs = Ntfs::new(&mut testfs1).unwrap();
@@ -862,6 +921,9 @@ mod tests {
         assert!(first_data_run.data_position().value().is_some());
         assert!(second_data_run.data_position().value().is_none());
         assert!(third_data_run.data_position().value().is_some());
+        assert!(first_data_run.data_offset().is_some());
+        assert!(second_data_run.data_offset().is_none());
+        assert!(third_data_run.data_offset().is_some());
 
         // Read the data and validate it.
         let mut data_attribute_value = data_attribute.value(&mut testfs1).unwrap();

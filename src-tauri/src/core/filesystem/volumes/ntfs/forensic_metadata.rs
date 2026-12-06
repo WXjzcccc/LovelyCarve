@@ -144,7 +144,7 @@ impl NtfsVolume<'_> {
                     .map(|extent| NtfsStreamExtent {
                         logical_offset: extent.logical_offset,
                         storage_length: extent.allocated_size,
-                        volume_offset: extent.data_position.value().map(|position| position.get()),
+                        volume_offset: extent.data_offset,
                     })
                     .collect(),
             });

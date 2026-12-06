@@ -91,7 +91,7 @@ impl NtfsVolume<'_> {
         let mut start = 0u64;
         if !attribute.flags().contains(NtfsAttributeFlags::COMPRESSED) {
             for extent in attribute.data_extents(&mut reader)? {
-                if extent.data_position.value().is_some() {
+                if extent.data_offset.is_some() {
                     break;
                 }
                 start = start

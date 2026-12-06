@@ -176,20 +176,20 @@ impl NtfsVolume<'_> {
         let mut mapped = 0;
         for extent in attribute.data_extents(&mut fs)? {
             mapped = extent.logical_offset + extent.allocated_size;
-            let Some(position) = extent.data_position.value() else {
+            let Some(position) = extent.data_offset else {
                 continue;
             };
             match runs.last_mut() {
                 Some(run)
                     if run.offset + run.length == extent.logical_offset
-                        && run.position + run.length == position.get() =>
+                        && run.position + run.length == position =>
                 {
                     run.length += extent.allocated_size;
                 }
                 _ => runs.push(StoredRun {
                     offset: extent.logical_offset,
                     length: extent.allocated_size,
-                    position: position.get(),
+                    position,
                 }),
             }
         }

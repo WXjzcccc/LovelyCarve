@@ -176,14 +176,19 @@ impl Lcn {
         }
     }
 
-    /// Returns the absolute byte position of this LCN within the filesystem.
-    pub fn position(&self, ntfs: &Ntfs) -> Result<NtfsPosition> {
-        let value = self
-            .0
+    /// Returns the absolute byte offset of this LCN within the filesystem.
+    /// LCN 0 is offset 0, which an [`NtfsPosition`] cannot hold.
+    pub fn offset(&self, ntfs: &Ntfs) -> Result<u64> {
+        self.0
             .get()
             .checked_mul(ntfs.cluster_size() as u64)
-            .ok_or(NtfsError::LcnTooBig { lcn: *self })?;
-        Ok(NtfsPosition::new(value))
+            .ok_or(NtfsError::LcnTooBig { lcn: *self })
+    }
+
+    /// Returns the absolute byte position of this LCN within the filesystem.
+    /// LCN 0 has no position; use [`Self::offset`] where the first cluster matters.
+    pub fn position(&self, ntfs: &Ntfs) -> Result<NtfsPosition> {
+        self.offset(ntfs).map(NtfsPosition::new)
     }
 
     /// Returns the stored Logical Cluster Number.

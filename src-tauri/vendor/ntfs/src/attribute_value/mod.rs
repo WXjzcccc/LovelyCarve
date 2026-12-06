@@ -54,6 +54,16 @@ impl<'n, 'f> NtfsAttributeValue<'n, 'f> {
         }
     }
 
+    /// Returns the absolute current data seek offset within the filesystem, in bytes,
+    /// like [`Self::data_position`] but with byte 0 of the filesystem as `Some(0)`.
+    pub fn data_offset(&self) -> Option<u64> {
+        match self {
+            Self::Resident(inner) => inner.data_offset(),
+            Self::NonResident(inner) => inner.data_offset(),
+            Self::AttributeListNonResident(inner) => inner.data_offset(),
+        }
+    }
+
     /// Returns `true` if the attribute value contains no data.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -69,7 +79,7 @@ impl<'n, 'f> NtfsAttributeValue<'n, 'f> {
     }
 
     /// Reads like [`NtfsReadSeek::read`], but at most up to the end of a Data Run.
-    /// Afterwards, [`Self::data_position`] tells whether that Data Run is a "sparse" one.
+    /// Afterwards, [`Self::data_offset`] tells whether that Data Run is a "sparse" one.
     pub fn read_run<T>(&mut self, fs: &mut T, buf: &mut [u8]) -> Result<usize>
     where
         T: Read + Seek,

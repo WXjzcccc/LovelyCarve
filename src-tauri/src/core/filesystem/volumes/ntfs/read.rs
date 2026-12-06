@@ -316,7 +316,7 @@ impl<'a> NtfsVolume<'a> {
             if extent.logical_offset >= initialized {
                 break;
             }
-            if extent.data_position.value().is_none() {
+            if extent.data_offset.is_none() {
                 continue;
             }
             let len = extent

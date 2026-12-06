@@ -50,6 +50,12 @@ impl<'f> NtfsResidentAttributeValue<'f> {
         }
     }
 
+    /// Returns [`Self::data_position`] as an offset: a resident value lies in its
+    /// File Record, never at byte 0 of the filesystem.
+    pub fn data_offset(&self) -> Option<u64> {
+        self.data_position().value().map(|position| position.get())
+    }
+
     /// Returns `true` if the resident attribute value contains no data.
     pub fn is_empty(&self) -> bool {
         self.len() == 0

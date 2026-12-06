@@ -49,13 +49,9 @@ impl MftMap {
         };
         for run in value.data_runs() {
             let run = run?;
-            let physical = run
-                .data_position()
-                .value()
-                .ok_or(NtfsError::InvalidMftMap {
-                    reason: "sparse MFT data",
-                })?
-                .get();
+            let physical = run.data_offset().ok_or(NtfsError::InvalidMftMap {
+                reason: "sparse MFT data",
+            })?;
             let size = run.allocated_size();
             logical = logical.checked_add(size).ok_or(NtfsError::InvalidMftMap {
                 reason: "MFT span overflow",

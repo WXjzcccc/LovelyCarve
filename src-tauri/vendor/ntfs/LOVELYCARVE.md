@@ -23,6 +23,10 @@ The host owns the stream readers and their regression fixtures. Validate with
   reads; support records crossing physical runs. Reject incomplete/cyclic maps.
 - A run with no LCN field is sparse; an explicit zero LCN delta is allocated.
   Physical short reads fail, and malformed run/list iterators terminate once.
+- A data run keeps its start as a byte offset (`NtfsDataRun::data_offset`,
+  `NtfsAttributeValue::data_offset`, `NtfsDataExtent::data_offset`, `Lcn::offset`):
+  `NtfsPosition` cannot hold position 0, so a run at LCN 0 — `$Boot`'s — used
+  to read as sparse zeroes. `data_position()` still reports no position there.
 - Expose raw attribute type/flags, all storage extents, record base reference
   and LSN. Validate full resident/nonresident headers before field access.
 - Named streams still work by exact name when a damaged $UpCase cannot load.

@@ -153,6 +153,47 @@ fn lvm_fragmented_ntfs_full_range_stream_and_deleted_provenance() {
 }
 
 #[test]
+fn data_in_the_first_cluster_is_stored_not_sparse() {
+    // `$Boot` keeps its data at LCN 0. The run carries an LCN, so every read
+    // path returns the stored bytes instead of a sparse run's zeroes.
+    let mut bytes = image();
+    for (index, byte) in bytes[1024..2 * CLUSTER].iter_mut().enumerate() {
+        *byte = (index % 251) as u8 + 1;
+    }
+    let length = (2 * CLUSTER) as u64;
+    let mut attribute = non_resident("", &[0x11, 2, 0, 0], length, length, length);
+    attribute[12..14].fill(0);
+    record(&mut bytes, 16, &[attribute]);
+    let expected = bytes[..2 * CLUSTER].to_vec();
+    let (file, image) = open_image(&bytes);
+    let volume = NtfsVolume::open(&image, &image.partitions[0]).unwrap();
+    // Not `assert_eq`: a difference would print both clusters.
+    assert!(
+        volume.read_file(16, usize::MAX).unwrap() == expected,
+        "whole file"
+    );
+    assert_eq!(
+        volume.stream_data_ranges(16, "").unwrap(),
+        Some(vec![(0, length)])
+    );
+    let mut reader = volume.backing.reader();
+    let file_record = volume.ntfs.file(&mut reader, 16).unwrap();
+    assert_eq!(
+        volume.capture_data_runs(&file_record, &mut reader, length),
+        vec![(0, length)]
+    );
+    let session = std::sync::Arc::new(
+        crate::core::filesystem::evidence_session::EvidenceSession::open(file.path()).unwrap(),
+    );
+    let mut session = crate::core::filesystem::tree::fs_tree::FsSession::new(&session);
+    crate::core::filesystem::range_read::assert_reads_alike(
+        &mut session,
+        "ntfs:part:0:16",
+        &expected,
+    );
+}
+
+#[test]
 fn compressed_raw_sparse_and_partial_units_share_all_read_paths() {
     let mut image = image();
     let runs = [

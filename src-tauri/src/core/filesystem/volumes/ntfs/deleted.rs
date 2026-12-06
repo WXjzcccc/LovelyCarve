@@ -216,21 +216,18 @@ impl<'a> NtfsVolume<'a> {
             }
             // The legacy captured-run model cannot represent holes or an
             // uninitialized tail. Keep the logical record reader in that case.
-            let Some(position) = extent.data_position.value() else {
+            let Some(position) = extent.data_offset else {
                 return Vec::new();
             };
             let count = extent
                 .allocated_size
                 .min(logical_size - extent.logical_offset);
             if extent.logical_offset != emitted
-                || position
-                    .get()
-                    .checked_add(count)
-                    .is_none_or(|end| end > length)
+                || position.checked_add(count).is_none_or(|end| end > length)
             {
                 return Vec::new();
             }
-            let ranges = match self.backing.physical_ranges(position.get(), count) {
+            let ranges = match self.backing.physical_ranges(position, count) {
                 Ok(ranges) => ranges,
                 Err(error) => {
                     tracing::warn!("NTFS deleted source mapping: {error:#}");

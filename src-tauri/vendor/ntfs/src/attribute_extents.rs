@@ -7,7 +7,9 @@ use super::*;
 pub struct NtfsDataExtent {
     pub logical_offset: u64,
     pub allocated_size: u64,
-    pub data_position: NtfsPosition,
+    /// Absolute offset of the stored bytes within the filesystem, or `None` for a
+    /// sparse extent. An extent in the first cluster (as `$Boot`'s) is at offset 0.
+    pub data_offset: Option<u64>,
 }
 
 impl NtfsAttribute<'_, '_> {
@@ -68,7 +70,7 @@ impl NtfsAttribute<'_, '_> {
             extents.push(NtfsDataExtent {
                 logical_offset,
                 allocated_size: run.allocated_size(),
-                data_position: run.data_position(),
+                data_offset: run.data_offset(),
             });
             logical_offset = logical_offset.checked_add(run.allocated_size()).ok_or(
                 NtfsError::InvalidAttributeChain {

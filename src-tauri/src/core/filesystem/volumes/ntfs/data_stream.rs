@@ -168,7 +168,7 @@ impl<'n, 'f> DataStream<'n, 'f> {
                 read != 0,
                 Failure::corrupt(format!("truncated NTFS compression unit {unit}"))
             );
-            if self.value.data_position().value().is_some() {
+            if self.value.data_offset().is_some() {
                 ensure!(
                     allocated == filled,
                     "allocated NTFS clusters after sparse unit padding"

@@ -77,6 +77,12 @@ impl<'n, 'f> NtfsAttributeListNonResidentAttributeValue<'n, 'f> {
         self.stream_state.data_position()
     }
 
+    /// Returns the absolute current data seek offset within the filesystem, in bytes,
+    /// like [`Self::data_position`] but with byte 0 of the filesystem as `Some(0)`.
+    pub fn data_offset(&self) -> Option<u64> {
+        self.stream_state.data_offset()
+    }
+
     /// Returns `true` if the non-resident attribute value contains no data.
     pub fn is_empty(&self) -> bool {
         self.len() == 0

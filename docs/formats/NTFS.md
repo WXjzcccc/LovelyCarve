@@ -19,7 +19,7 @@ NTFS 由 vendored `ntfs` crate 加本地取证适配层读取，不加载 libfsn
 | MFT 按记录读取、序列号、基记录引用、LSN、分配状态 | 支持 | 缓存 MFT run map；`record_metadata` | 跨 MFT 扩展记录、普通卷回归 |
 | `$MFT` 自身的 `$ATTRIBUTE_LIST` | 支持 | 从已可映射前缀读取扩展，避免递归重入 | 合成分裂 MFT；断链/不连续明确失败 |
 | 文件属性链与 ADS | 支持 | 按类型、原始 UTF-16 名称和连续 VCN 连接；instance 仅定位记录内属性 | 不同 instance、填充名称偏移、相邻不同 ADS |
-| 驻留 / 非驻留 / 碎片 / 稀疏 / 未初始化尾部 | 支持 | `DataStream`，零 LCN 差值仍为分配簇；短读失败 | 稀疏、碎片、尾部、短读、损坏头和 runlist |
+| 驻留 / 非驻留 / 碎片 / 稀疏 / 未初始化尾部 | 支持 | `DataStream`，零 LCN 差值与从 LCN 0 开始的运行段（`$Boot`）仍为分配簇，只有没有 LCN 字段的运行段是稀疏段；短读失败 | 稀疏、碎片、尾部、短读、损坏头和 runlist；LCN 0 运行段（vendor `testfs1` 的 `$Boot` 与主工程合成卷） |
 | 原始属性、类型/flags/name/size、映射段 | 支持 | `read_attribute_value`、`record_metadata.attributes.extents`；未知类型保留数值 | 驻留值、稀疏与已分配映射；压缩映射表示存储字节 |
 | LZNT1 | 支持 | 完整/流式/范围/ADS/采样统一解码；压缩单元解满后，以及结束标记之后，忽略簇对齐填充 | Windows `RtlCompressBuffer` 生成的固定向量、末尾填充回归 |
 | WOF XPRESS-Huffman 4K / 8K / 16K | 支持 | `WofCompressedData` + WOF 文件 provider；同一逻辑读取入口；vendored `ntfs` 的 `XpressDecoder` | Windows 原生 codec 向量、压缩/存储混合块；随机数据与损坏数据对照 `ms-compress` |
