@@ -2,6 +2,8 @@
 
 use crate::core::filesystem::tree::fs_tree::FsSession;
 use crate::core::search::global_search_store::GlobalSearchHit;
+use crate::core::search::keyword::keyword_pattern::{PatternKind, SearchPattern};
+use crate::core::search::keyword::keyword_search::{hex_pairs, SearchEncoding};
 
 use super::window::{context_span, FileHit};
 use super::{ScanPool, ScanSource};
@@ -10,6 +12,8 @@ use super::{ScanPool, ScanSource};
 pub(super) const CONTEXT_PREVIEW_CHARS: usize = 180;
 pub(super) const CONTEXT_FULL_CHARS: usize = 2048;
 pub(super) const CONTEXT_FULL_LINES: usize = 24;
+/// Bytes of a raw hit's context shown before the hit in its preview.
+const RAW_PREVIEW_BEFORE: usize = 16;
 
 /// Build the stored records of a source's hits. A hit whose leading context
 /// the scan window did not hold (a very long regex hit) is read back here.
@@ -38,14 +42,7 @@ pub(super) fn build_records(
                     }
                 }
             };
-            build_hit_record(
-                source,
-                &hit,
-                &raw,
-                pool.patterns,
-                pool.keyword_count,
-                match_count,
-            )
+            build_hit_record(source, &hit, &raw, pool.patterns, match_count)
         })
         .collect()
 }
@@ -55,17 +52,26 @@ fn build_hit_record(
     source: &ScanSource,
     hit: &FileHit,
     raw: &[u8],
-    patterns: &[String],
-    keyword_count: usize,
+    patterns: &[SearchPattern],
     match_count: u64,
 ) -> GlobalSearchHit {
-    let pattern = patterns.get(hit.pattern_index).cloned().unwrap_or_default();
-    let pattern_kind = if hit.pattern_index < keyword_count {
-        "keyword"
-    } else {
-        "regex"
-    };
-    let decoded = hit.encoding.decode_to_string(raw);
+    let (pattern, kind) = patterns
+        .get(hit.pattern_index)
+        .map_or((String::new(), PatternKind::Text), |pattern| {
+            (pattern.text.clone(), pattern.kind)
+        });
+    // A hex pattern's hit and a hit without an encoding show bytes.
+    let (context_preview, context_full) =
+        if hit.encoding == SearchEncoding::Raw || kind == PatternKind::Hex {
+            let (context_start, _) = context_span(hit.absolute, hit.len);
+            raw_contexts(raw, (hit.absolute - context_start) as usize)
+        } else {
+            let decoded = hit.encoding.decode_to_string(raw);
+            (
+                collapse_newlines(&decoded, CONTEXT_PREVIEW_CHARS),
+                context_full(&decoded, CONTEXT_FULL_CHARS, CONTEXT_FULL_LINES),
+            )
+        };
     GlobalSearchHit {
         hit_seq: 0,
         node_id: source.node_id.clone(),
@@ -81,14 +87,29 @@ fn build_hit_record(
         match_len: hit.len as u64,
         encoding: hit.encoding.label().to_string(),
         pattern,
-        pattern_kind: pattern_kind.to_string(),
+        pattern_kind: kind.hit_kind().to_string(),
         match_count,
-        context_preview: collapse_newlines(&decoded, CONTEXT_PREVIEW_CHARS),
-        context_full: context_full(&decoded, CONTEXT_FULL_CHARS, CONTEXT_FULL_LINES),
+        context_preview,
+        context_full,
         md5: String::new(),
         sha256: String::new(),
         source_kind: source.source_kind.to_string(),
     }
+}
+
+/// The preview and full context of a hit without a text encoding, as hex
+/// pairs: the preview starts a few bytes before the hit, which begins
+/// `before` bytes into `raw`; both are cut to their character limits.
+fn raw_contexts(raw: &[u8], before: usize) -> (String, String) {
+    // Three characters per byte (two digits and a space).
+    let preview_bytes = (CONTEXT_PREVIEW_CHARS + 1) / 3;
+    let full_bytes = (CONTEXT_FULL_CHARS + 1) / 3;
+    let preview_start = before.saturating_sub(RAW_PREVIEW_BEFORE).min(raw.len());
+    let preview_end = (preview_start + preview_bytes).min(raw.len());
+    (
+        hex_pairs(&raw[preview_start..preview_end]),
+        hex_pairs(&raw[..full_bytes.min(raw.len())]),
+    )
 }
 
 /// The preview a hit's context gives: what the store derives when a hit's

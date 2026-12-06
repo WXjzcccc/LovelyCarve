@@ -157,7 +157,6 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
         matchers: params.matchers,
         options: params.options,
         patterns: params.patterns,
-        keyword_count: params.keyword_count,
         cancel_flag: params.cancel_flag,
         stop_flag: &stop_flag,
         layout,
@@ -335,8 +334,9 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
     Ok(GlobalSearchSummary {
         search_id: params.search_id.to_string(),
         status: status.to_string(),
-        keyword_list: params.patterns[..params.keyword_count.min(params.patterns.len())].to_vec(),
-        regex_list: params.patterns[params.keyword_count.min(params.patterns.len())..].to_vec(),
+        keyword_list: texts_of(params.patterns, PatternKind::Text),
+        regex_list: texts_of(params.patterns, PatternKind::Regex),
+        patterns: params.patterns.to_vec(),
         codepages: params.options.codepages.clone(),
         matched_file_count,
         total_matches,
@@ -349,6 +349,15 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
         unindexed: gaps.unindexed,
         truncated,
     })
+}
+
+/// The texts of the patterns of one kind.
+fn texts_of(patterns: &[SearchPattern], kind: PatternKind) -> Vec<String> {
+    patterns
+        .iter()
+        .filter(|pattern| pattern.kind == kind)
+        .map(|pattern| pattern.text.clone())
+        .collect()
 }
 
 /// The planner: resolve the scope in row order, plan the sources a chunk at a

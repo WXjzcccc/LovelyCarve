@@ -22,6 +22,7 @@ import {
 } from './search';
 
 const options = {
+  patterns: [],
   keys: ['password'],
   regexes: [],
   codepages: ['UTF-8', 'GBK', 'UTF-16LE'],

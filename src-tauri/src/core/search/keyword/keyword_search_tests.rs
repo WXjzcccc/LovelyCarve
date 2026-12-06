@@ -200,7 +200,6 @@ fn selected_encodings_restrict_matchers() {
     // With only GBK selected, the UTF-16LE input no longer matches.
     let matcher = MatcherSet::build_plan(&["密码".to_string()], &[], true, &[SearchEncoding::Gbk])
         .expect("build plan");
-    assert_eq!(matcher.keyword_count(), 1);
     let utf16 = SearchEncoding::Utf16Le.encode("密码");
     let mut hits = Vec::new();
     matcher.scan_chunk(&utf16, 0, &mut hits);
@@ -221,12 +220,9 @@ fn plan_merges_keyword_and_regex_hits() {
         &[SearchEncoding::Ascii],
     )
     .expect("build plan");
-    assert_eq!(matcher.keyword_count(), 1);
-    // Use the fixed regex carry window when a regex path is active.
-    assert_eq!(
-        matcher.carry_len(),
-        crate::core::search::keyword::keyword_regex::REGEX_CARRY_BYTES
-    );
+    // An unbounded regex carries the longest reach.
+    assert!(matcher.carry_len() > crate::core::search::keyword::keyword_regex::REGEX_CARRY_BYTES);
+    assert_eq!(matcher.max_match_len(), None);
 
     let mut hits = Vec::new();
     matcher.scan_chunk(b"password sekret7 ok", 0, &mut hits);

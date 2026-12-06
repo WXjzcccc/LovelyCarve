@@ -15,11 +15,14 @@
 //!   default) fits the L2 cache, so the bytes just read are matched while
 //!   they are still cached instead of being fetched from memory again.
 //! - **Carry.** After a window is processed its last bytes move to the front
-//!   and the next read lands behind them. The carry holds at least "context
-//!   before + longest pattern" bytes ([`scan_carry_len`]), so no hit that
+//!   and the next read lands behind them. The carry holds what the matcher
+//!   needs plus the context before a hit ([`scan_carry_len`]), so no hit that
 //!   spans two windows is lost and every kept hit has its leading context
 //!   inside the window; trailing context that spans windows is completed
-//!   from the next one.
+//!   from the next one. Regexes go on where the previous window settled them
+//!   ([`ScanCursor`]); the last window of a source settles everything left,
+//!   and a source that ends right at a window boundary gets one more pass
+//!   over its carry.
 //! - **All-zero windows.** A keyword search (and a regex without positional
 //!   assertions) cannot hit inside an all-zero window, so such a window skips
 //!   the matcher. Runs of zero bytes (sparse files, unwritten ranges,
@@ -35,7 +38,7 @@ use std::time::Instant;
 use crate::core::filesystem::fs_dispatch::{MissingDataStream, RangeRead};
 use crate::core::filesystem::tree::fs_tree::FsSession;
 use crate::core::search::keyword::keyword_search::{
-    ByteHit, MatchScratch, MatcherSet, SearchEncoding,
+    ByteHit, MatchScratch, MatcherSet, ScanCursor, ScanWindow, SearchEncoding,
 };
 
 use super::plan::Segment;
@@ -162,14 +165,13 @@ pub(super) fn context_span(absolute: u64, len: usize) -> (u64, u64) {
 }
 
 /// The carry of the scan window: the matcher's own carry (no hit across two
-/// windows is lost) and at least "context before + longest pattern". A hit
-/// that lies wholly inside the carry was reported by the previous window and
-/// is dropped, so a kept hit starts at least [`CONTEXT_BEFORE`] bytes into
-/// the window and its leading context is inside it.
+/// windows is lost) plus [`CONTEXT_BEFORE`]. A keyword hit that lies wholly
+/// inside the carry was reported by the previous window and is dropped, and a
+/// regex hit starts past where the previous window settled, so a kept hit
+/// starts at least [`CONTEXT_BEFORE`] bytes into the window and its leading
+/// context is inside it.
 pub(super) fn scan_carry_len(matchers: &MatcherSet) -> usize {
-    matchers
-        .carry_len()
-        .max(CONTEXT_BEFORE + matchers.max_pattern_len())
+    matchers.carry_len() + CONTEXT_BEFORE
 }
 
 /// Whether every byte of the window is zero. A window with other bytes
@@ -193,6 +195,8 @@ enum Flow {
 struct WindowScanner<'p, 'a> {
     pool: &'p ScanPool<'a>,
     scan: ItemScan,
+    /// Where the regexes go on in the next window.
+    cursor: ScanCursor,
     /// A hit must start inside `[keep_start, keep_end)`.
     keep_start: u64,
     keep_end: u64,
@@ -207,12 +211,14 @@ struct WindowScanner<'p, 'a> {
 
 impl WindowScanner<'_, '_> {
     /// Process `window = [carry | newly read]`, which starts at file offset
-    /// `window_start`.
+    /// `window_start`; `last` when the source ends with it.
+    #[allow(clippy::too_many_arguments)]
     fn process(
         &mut self,
         window: &[u8],
         carry_len: usize,
         window_start: u64,
+        last: bool,
         hits_buf: &mut Vec<ByteHit>,
         matcher: &mut MatchScratch,
         stats: &mut LocalStats,
@@ -226,8 +232,14 @@ impl WindowScanner<'_, '_> {
                 stats.zero_bytes += (window.len() - carry_len) as u64;
             } else {
                 hits_buf.clear();
+                let scan_window = ScanWindow {
+                    bytes: window,
+                    carry_len,
+                    start: window_start,
+                    last,
+                };
                 pool.matchers
-                    .scan_chunk_with(window, carry_len, hits_buf, matcher);
+                    .scan_window(scan_window, &mut self.cursor, hits_buf, matcher);
                 // A stable sort: the per-file cap keeps the hits that come
                 // first in the file, and hits at one offset stay in the
                 // matcher's order.
@@ -279,6 +291,7 @@ pub(super) fn scan_item(
     let mut scanner = WindowScanner {
         pool,
         scan: ItemScan::default(),
+        cursor: pool.matchers.cursor(read_start),
         keep_start,
         keep_end,
         stop_at: keep_end.saturating_add(carry_limit as u64),
@@ -357,20 +370,35 @@ fn pull_scan(
         stats.read_nanos += read_started.elapsed().as_nanos() as u64;
         stats.bytes += read as u64;
         if read == 0 {
+            // The source ended right at a window boundary: the last window was
+            // matched as if more followed.
+            if position > read_start && pool.matchers.has_regexes() {
+                scanner.process(
+                    &window[..carry_len],
+                    carry_len,
+                    position - carry_len as u64,
+                    true,
+                    hits_buf,
+                    matcher,
+                    stats,
+                );
+            }
             return Ok(());
         }
         let filled = carry_len + read;
+        // A reader returns fewer bytes than asked for only at end of file.
+        let last = read < want;
         let flow = scanner.process(
             &window[..filled],
             carry_len,
             position - carry_len as u64,
+            last,
             hits_buf,
             matcher,
             stats,
         );
         position += read as u64;
-        // A reader returns fewer bytes than asked for only at end of file.
-        if flow == Flow::Done || read < want {
+        if flow == Flow::Done || last {
             return Ok(());
         }
         carry_len = scanner.carry_limit.min(filled);
@@ -408,10 +436,11 @@ fn push_scan(
     } = scratch;
     let chunk = pool.layout.chunk_bytes.max(1);
     let mut carry_len = 0usize;
-    let mut next_offset = match reach {
+    let first_offset = match reach {
         StreamReach::WholeSource => 0,
         StreamReach::FromOffset(offset) => offset,
     };
+    let mut next_offset = first_offset;
     let mut visitor_nanos = 0u64;
     let stream_started = Instant::now();
     let visitor = |slab: &[u8]| -> anyhow::Result<()> {
@@ -426,10 +455,13 @@ fn push_scan(
         window[carry_len..filled].copy_from_slice(slab);
         stats.copy_nanos += visit_started.elapsed().as_nanos() as u64;
         stats.bytes += slab.len() as u64;
+        // A stream does not say which slab is its last: the end of the stream
+        // settles what the last window left, below.
         let flow = scanner.process(
             &window[..filled],
             carry_len,
             next_offset - carry_len as u64,
+            false,
             hits_buf,
             matcher,
             stats,
@@ -462,7 +494,20 @@ fn push_scan(
     };
     stats.read_nanos += (stream_started.elapsed().as_nanos() as u64).saturating_sub(visitor_nanos);
     match result {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            if next_offset > first_offset && pool.matchers.has_regexes() {
+                scanner.process(
+                    &window[..carry_len],
+                    carry_len,
+                    next_offset - carry_len as u64,
+                    true,
+                    hits_buf,
+                    matcher,
+                    stats,
+                );
+            }
+            Ok(())
+        }
         Err(err) if err.downcast_ref::<ScanDone>().is_some() => Ok(()),
         Err(err) => Err(err),
     }

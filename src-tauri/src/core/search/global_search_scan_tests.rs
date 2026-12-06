@@ -17,6 +17,7 @@ use crate::core::evidence::image::PartitionKind;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::fs_dispatch::MissingDataStream;
 use crate::core::search::global_search::GlobalSearchScope;
+use crate::core::search::keyword::keyword_pattern::normalize_patterns;
 use crate::core::search::keyword::keyword_search::SearchEncoding;
 
 /// Pseudo-random printable text with keywords planted in it (across window
@@ -53,6 +54,7 @@ fn utf16be(text: &str) -> Vec<u8> {
 
 fn options(per_file_cap: u32, stop_after_first: bool) -> GlobalSearchOptions {
     GlobalSearchOptions {
+        patterns: Vec::new(),
         keys: vec!["password".to_string()],
         regexes: Vec::new(),
         codepages: Vec::new(),
@@ -111,14 +113,15 @@ fn run_scan_with(
     layout: ScanLayout,
     setup: ScanSetup<'_>,
 ) -> ScanRun {
-    let matchers = MatcherSet::build_plan(&options.keys, &[], options.match_case, &[])
-        .expect("build matchers");
+    let patterns = normalize_patterns(&options.patterns, &options.keys, &options.regexes);
+    let matchers =
+        MatcherSet::build_patterns(&patterns, options.match_case, &[]).expect("build matchers");
     let guard = hole_guard(&matchers);
     let chunk = {
         let mut session = FsSession::new(image);
         match setup.data_ranges {
             Some(ranges) => {
-                let guard = guard.expect("a keyword search skips zero ranges");
+                let guard = guard.expect("a bounded search skips zero ranges");
                 plan_chunk_with(
                     &mut session,
                     sources.to_vec(),
@@ -140,8 +143,7 @@ fn run_scan_with(
         queue: &queue,
         matchers: &matchers,
         options,
-        patterns: &options.keys,
-        keyword_count: options.keys.len(),
+        patterns: &patterns,
         cancel_flag: &cancel,
         stop_flag: &stop,
         layout,
@@ -373,6 +375,180 @@ fn streamed_sources_report_the_same_hits_as_in_place_reads() {
     }
 }
 
+/// Regexes over text with their matches across window and segment
+/// boundaries, at the end of the file and in several encodings.
+fn regex_fixture() -> (
+    tempfile::TempDir,
+    Arc<EvidenceSession>,
+    Vec<u8>,
+    GlobalSearchOptions,
+) {
+    // A multiple of 4096 and 1024: the last read is empty and the carry alone
+    // settles what the last window left.
+    let len = 300 * 1024;
+    let utf16 = utf16le("pass4242 word");
+    let gbk: Vec<u8> = SearchEncoding::Gbk.encode("密码");
+    let plants: Vec<(usize, &[u8])> = vec![
+        (100, &b"\nkey=first line\r\n"[..]),
+        (4090, &b"pass123456"[..]),  // across a 4 KiB window boundary
+        (8190, gbk.as_slice()),      // GBK across a window boundary
+        (65536 - 6, &b" word "[..]), // across a 64 KiB segment boundary
+        (65536 + 30, &b"\xFF\xD8\x01\x02"[..]), // raw bytes
+        (131_072 + 1, utf16.as_slice()), // UTF-16LE at an odd offset
+        (131_072 + 4000, utf16.as_slice()), // UTF-16LE at an even offset
+        (len - 9, &b"\nkey=end"[..]), // `$` at the end of the file
+    ];
+    let data = planted_bytes(len, &plants);
+    let temp = tempfile::tempdir().expect("tempdir");
+    let image = raw_image(temp.path(), &data);
+    let options = GlobalSearchOptions {
+        keys: vec!["password".to_string()],
+        regexes: [
+            r"pass\d{3,6}",
+            r"^key=.*$",
+            r"\bword\b",
+            r"(?-u)\xFF\xD8[\x00-\xFF]{2}",
+            "密[码马]",
+        ]
+        .map(str::to_string)
+        .to_vec(),
+        ..options(1000, false)
+    };
+    (temp, image, data, options)
+}
+
+#[test]
+fn regex_hits_do_not_depend_on_windows_segments_or_streaming() {
+    let (_temp, image, data, options) = regex_fixture();
+    let (reference, reference_total) = scan_image(&image, &options, SINGLE_WINDOW, 1);
+    let patterns: Vec<&str> = reference
+        .iter()
+        .map(|record| record.pattern.as_str())
+        .collect();
+    for pattern in &options.regexes {
+        assert!(patterns.contains(&pattern.as_str()), "{pattern} has no hit");
+    }
+    // An unbounded regex carries 64 KiB from window to window: tiny windows
+    // would rescan it thousands of times.
+    for chunk_bytes in [4096, 1000, 333] {
+        let layout = ScanLayout {
+            chunk_bytes,
+            segment_bytes: 64 * 1024,
+        };
+        for workers in [1, 4] {
+            let (records, total) = scan_image(&image, &options, layout, workers);
+            assert_eq!(
+                total, reference_total,
+                "chunk {chunk_bytes} workers {workers}"
+            );
+            assert_eq!(records, reference, "chunk {chunk_bytes} workers {workers}");
+        }
+    }
+    // Streamed: folder evidence hands its slabs to the scan window.
+    let folder = tempfile::tempdir().expect("tempdir");
+    std::fs::write(folder.path().join("data.bin"), &data).expect("write folder fixture");
+    let folder_image = Arc::new(EvidenceSession::open(folder.path()).expect("open folder"));
+    let sources = [ScanSource {
+        node_id: format!("folder:{}", hex::encode("data.bin")),
+        read_id: None,
+        name: "data.bin".to_string(),
+        size_bytes: data.len() as u64,
+        path: "/data.bin".to_string(),
+        volume_key: String::new(),
+        source_kind: "file",
+    }];
+    for chunk_bytes in [4096, 333] {
+        let layout = ScanLayout {
+            chunk_bytes,
+            segment_bytes: 1024 * 1024 * 1024,
+        };
+        let (records, total) =
+            collect_records(run_scan(&folder_image, &sources, &options, layout, 1));
+        assert_eq!(total, reference_total, "streamed chunk {chunk_bytes}");
+        assert_eq!(
+            hit_facts(&records),
+            hit_facts(&reference),
+            "streamed chunk {chunk_bytes}"
+        );
+    }
+}
+
+#[test]
+fn hex_patterns_find_bytes_masks_and_strings_in_every_encoding() {
+    use crate::core::search::keyword::keyword_pattern::{PatternKind, SearchPattern};
+
+    let utf16_name = utf16le("mimetype");
+    let mut zip_utf16 = b"PK\x03\x04".to_vec();
+    zip_utf16.extend_from_slice(&utf16_name);
+    let plants: Vec<(usize, &[u8])> = vec![
+        (1000, &b"PK\x03\x04mimetype"[..]),
+        (4094, &b"PK\x03\x04MimeType"[..]), // across a window boundary
+        (9000, zip_utf16.as_slice()),
+        (20_000, &b"\xFF\xD8\xFF\xE0\x00\x10JFIF"[..]),
+    ];
+    let data = planted_bytes(64 * 1024, &plants);
+    let temp = tempfile::tempdir().expect("tempdir");
+    let image = raw_image(temp.path(), &data);
+    let options = GlobalSearchOptions {
+        patterns: vec![
+            SearchPattern::new(PatternKind::Hex, "50 4B 03 04 \"mimetype\""),
+            SearchPattern::new(PatternKind::Hex, "FF D8 FF ?? [1-3] 10"),
+            SearchPattern::new(PatternKind::Hex, "50 4B"),
+            SearchPattern::new(PatternKind::Text, "PK"),
+        ],
+        keys: Vec::new(),
+        ..options(1000, false)
+    };
+    let (reference, _) = scan_image(&image, &options, SINGLE_WINDOW, 1);
+    let facts: Vec<(u64, &str, &str, &str)> = reference
+        .iter()
+        .map(|record| {
+            (
+                record.file_offset,
+                record.pattern.as_str(),
+                record.pattern_kind.as_str(),
+                record.encoding.as_str(),
+            )
+        })
+        .filter(|(offset, ..)| [1000, 4094, 9000, 20_000].contains(offset))
+        .collect();
+    assert_eq!(
+        facts,
+        // By offset and encoding; at one offset the keyword automaton reports
+        // before the regex channel. Bytes equal to a keyword's count for both.
+        vec![
+            (1000, "50 4B", "hex", ""),
+            (1000, "PK", "keyword", "ASCII"),
+            (1000, "50 4B 03 04 \"mimetype\"", "hex", "ASCII"),
+            (4094, "50 4B", "hex", ""),
+            (4094, "PK", "keyword", "ASCII"),
+            (4094, "50 4B 03 04 \"mimetype\"", "hex", "ASCII"),
+            (9000, "50 4B", "hex", ""),
+            (9000, "PK", "keyword", "ASCII"),
+            (9000, "50 4B 03 04 \"mimetype\"", "hex", "UTF-16LE"),
+            (20_000, "FF D8 FF ?? [1-3] 10", "hex", ""),
+        ]
+    );
+    // A hex hit shows bytes.
+    let jpeg = reference
+        .iter()
+        .find(|record| record.file_offset == 20_000)
+        .expect("JPEG hit");
+    assert_eq!(jpeg.match_len, 6);
+    assert!(
+        jpeg.context_preview.contains("FF D8 FF E0 00 10"),
+        "{}",
+        jpeg.context_preview
+    );
+    let layout = ScanLayout {
+        chunk_bytes: 4096,
+        segment_bytes: 16 * 1024,
+    };
+    for workers in [1, 3] {
+        let (records, _) = scan_image(&image, &options, layout, workers);
+        assert_eq!(records, reference, "workers {workers}");
+    }
+}
 #[test]
 fn zero_windows_are_skipped_without_losing_hits_at_their_edges() {
     let chunk = 4096usize;

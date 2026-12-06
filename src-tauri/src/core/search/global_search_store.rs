@@ -54,6 +54,7 @@ use crate::core::casework::case_paths::{self, EvidenceDb};
 use crate::core::casework::evidence_db::{self, StoreSchema};
 use crate::core::common::error::Failure;
 use crate::core::common::ids::VolumeKey;
+use crate::core::search::keyword::keyword_pattern::{PatternKind, SearchPattern};
 
 /// Maximum retained searches per image. Delete older tasks beyond this limit.
 pub const HISTORY_MAX_PER_IMAGE: usize = 20;
@@ -183,6 +184,17 @@ pub struct GlobalSearchMeta {
     /// The volumes in scope that had no complete index. Stored with the scope.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unindexed: Vec<VolumeKey>,
+    /// Every pattern of the search, in order. Stored with the scope under `query`; for a search
+    /// of an earlier version, its keywords and regexes.
+    #[serde(default)]
+    pub patterns: Vec<SearchPattern>,
+}
+
+/// What a search record keeps under `query` in its scope JSON.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct StoredQuery {
+    #[serde(default)]
+    patterns: Vec<SearchPattern>,
 }
 
 /// Deduplication key for hit paging.
@@ -254,11 +266,12 @@ fn open_reader(case_dir: &Path, image_id: &str) -> anyhow::Result<Option<Connect
 
 const META_COLUMNS: &str = "search_id, keywords_json, regexes_json, codepages_json,
     match_case, search_deleted, search_empty_space, calc_hash,
-    json_remove(scope_json, '$.unindexed'),
+    json_remove(scope_json, '$.unindexed', '$.query'),
     status, error, started_ms, finished_ms,
     files_total, files_scanned, matched_file_count, total_matches,
     record_count, read_errors, truncated,
-    COALESCE(json_extract(scope_json, '$.unindexed'), '[]')";
+    COALESCE(json_extract(scope_json, '$.unindexed'), '[]'),
+    COALESCE(json_extract(scope_json, '$.query'), '{}')";
 
 // ── Hit persistence ──
 
@@ -404,11 +417,27 @@ impl HitWriter {
 // ── Row mapping ──
 
 fn meta_from_row(row: &rusqlite::Row<'_>, image_id: &str) -> rusqlite::Result<GlobalSearchMeta> {
+    let query: StoredQuery = decode_json_column(row.get::<_, String>(21)?, 21, "query")?;
+    let keywords: Vec<String> = decode_json_column(row.get::<_, String>(1)?, 1, "keywords")?;
+    let regexes: Vec<String> = decode_json_column(row.get::<_, String>(2)?, 2, "regexes")?;
+    let patterns = if query.patterns.is_empty() {
+        keywords
+            .iter()
+            .map(|text| SearchPattern::new(PatternKind::Text, text.as_str()))
+            .chain(
+                regexes
+                    .iter()
+                    .map(|text| SearchPattern::new(PatternKind::Regex, text.as_str())),
+            )
+            .collect()
+    } else {
+        query.patterns
+    };
     Ok(GlobalSearchMeta {
         search_id: row.get(0)?,
         image_id: image_id.to_string(),
-        keywords: decode_json_column(row.get::<_, String>(1)?, 1, "keywords")?,
-        regexes: decode_json_column(row.get::<_, String>(2)?, 2, "regexes")?,
+        keywords,
+        regexes,
         codepages: decode_json_column(row.get::<_, String>(3)?, 3, "codepages")?,
         match_case: row.get(4)?,
         search_deleted: row.get(5)?,
@@ -427,6 +456,7 @@ fn meta_from_row(row: &rusqlite::Row<'_>, image_id: &str) -> rusqlite::Result<Gl
         read_errors: from_sqlite(row.get(18)?),
         truncated: row.get(19)?,
         unindexed: decode_json_column(row.get::<_, String>(20)?, 20, "unindexed volumes")?,
+        patterns,
     })
 }
 
@@ -529,6 +559,10 @@ pub(crate) mod test_support {
             read_errors: 0,
             truncated: false,
             unindexed: Vec::new(),
+            patterns: vec![
+                SearchPattern::new(PatternKind::Text, "password"),
+                SearchPattern::new(PatternKind::Regex, r"\d{4}"),
+            ],
         }
     }
 

@@ -659,6 +659,7 @@ fn bench_search(
         read_errors: 0,
         truncated: false,
         unindexed: Vec::new(),
+        patterns: Vec::new(),
     };
     global_search_store::create_running(case_dir, &meta)?;
     let mut random = Lcg(7);

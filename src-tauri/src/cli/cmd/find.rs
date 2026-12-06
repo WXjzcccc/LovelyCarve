@@ -104,8 +104,8 @@ pub struct FindArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrepArgs {
-    /// Keyword, or a regular expression with `-E`.
-    #[arg(help = "关键词；加 -E 时为正则表达式")]
+    /// Keyword, a regular expression with `-E`, or hex bytes with `-X`.
+    #[arg(help = "关键词；加 -E 时为正则表达式，加 -X 时为十六进制")]
     #[arg(value_name = "模式", allow_hyphen_values = true)]
     pub pattern: String,
     /// Limit the search to an evidence item, volume, directory, or file. Defaults to all evidence.
@@ -118,8 +118,13 @@ pub struct GrepArgs {
     pub ignore_case: bool,
     /// Match a regular expression.
     #[arg(help = "按正则表达式匹配")]
-    #[arg(short = 'E', long)]
+    #[arg(short = 'E', long, conflicts_with = "hex")]
     pub regex: bool,
+    /// Match hex bytes: `50 4B 03 04`, `??` for any byte, `[2-6]` to skip bytes, quoted strings.
+    #[arg(help = "按十六进制匹配：50 4B 03 04，?? 为任意字节，[2-6] 跳过字节，引号内为字符串")]
+    #[arg(short = 'X', long)]
+    #[serde(default)]
+    pub hex: bool,
     /// Comma-separated encodings, for example UTF-8, GBK, and UTF-16LE. Defaults to every supported encoding.
     #[arg(help = "搜索的编码，逗号分隔（如 UTF-8,GBK,UTF-16LE）；默认全部支持的编码")]
     #[arg(long, value_delimiter = ',', value_name = "编码")]
@@ -366,9 +371,15 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
                 _ => (Vec::new(), vec![target.node_id().to_owned()]),
             },
         };
+        let kind = if args.hex {
+            "hex"
+        } else if args.regex {
+            "regex"
+        } else {
+            "text"
+        };
         let options = serde_json::from_value(json!({
-            "keys": if args.regex { Vec::<String>::new() } else { vec![args.pattern.clone()] },
-            "regexes": if args.regex { vec![args.pattern.clone()] } else { Vec::<String>::new() },
+            "patterns": [{ "kind": kind, "text": args.pattern }],
             "codepages": args.encoding,
             "match_case": !args.ignore_case,
             "search_deleted": !args.no_deleted,

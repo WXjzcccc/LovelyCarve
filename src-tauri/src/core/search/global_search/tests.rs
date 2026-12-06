@@ -9,6 +9,7 @@ use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::NodeKind;
 use crate::core::search::global_search_store::test_support::{page_query, sample_hit, sample_meta};
 use crate::core::search::global_search_store::{self, GlobalSearchDistinct, GlobalSearchMeta};
+use crate::core::search::keyword::keyword_pattern::normalize_patterns;
 use crate::core::{casework::case_ledger, casework::case_paths};
 
 fn hits(seqs: std::ops::Range<u64>) -> Vec<GlobalSearchHit> {
@@ -18,6 +19,7 @@ fn hits(seqs: std::ops::Range<u64>) -> Vec<GlobalSearchHit> {
 
 fn keyword_options(scope: GlobalSearchScope) -> GlobalSearchOptions {
     GlobalSearchOptions {
+        patterns: Vec::new(),
         keys: vec!["password".to_string()],
         regexes: Vec::new(),
         codepages: vec!["ASCII".to_string()],
@@ -30,6 +32,11 @@ fn keyword_options(scope: GlobalSearchScope) -> GlobalSearchOptions {
         stop_after_first: false,
         global_cap: DEFAULT_GLOBAL_CAP,
     }
+}
+
+/// The patterns of `options` as a search runs them.
+fn patterns_of(options: &GlobalSearchOptions) -> Vec<SearchPattern> {
+    normalize_patterns(&options.patterns, &options.keys, &options.regexes)
 }
 
 fn matchers_for(options: &GlobalSearchOptions) -> MatcherSet {
@@ -351,8 +358,7 @@ fn search_while_the_ledger_is_written_neither_waits_nor_loses_hits() {
         image_id: "image-1",
         search_id: "search-1",
         options: &options,
-        patterns: &options.keys,
-        keyword_count: options.keys.len(),
+        patterns: &patterns_of(&options),
         matchers: &matchers,
         cancel_flag: &cancel,
         on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
@@ -455,8 +461,7 @@ fn tree_scope_resolves_on_the_volume_that_holds_the_node() {
             image_id: "image-1",
             search_id: "search-1",
             options: &options,
-            patterns: &options.keys,
-            keyword_count: options.keys.len(),
+            patterns: &patterns_of(&options),
             matchers: &matchers,
             cancel_flag: &cancel,
             on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
@@ -551,8 +556,7 @@ fn a_logical_volume_is_scanned_once_through_its_partition_index() {
             image_id: "image-1",
             search_id: "search-1",
             options: &options,
-            patterns: &options.keys,
-            keyword_count: options.keys.len(),
+            patterns: &patterns_of(&options),
             matchers: &matchers,
             cancel_flag: &cancel,
             on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
@@ -626,8 +630,7 @@ fn a_search_counts_the_directories_the_index_lacks() {
             image_id: "image-1",
             search_id,
             options: &options,
-            patterns: &options.keys,
-            keyword_count: options.keys.len(),
+            patterns: &patterns_of(&options),
             matchers: &matchers,
             cancel_flag: &CancellationToken::new(),
             on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
@@ -689,8 +692,7 @@ fn a_search_names_the_volumes_in_scope_without_a_complete_index() {
             image_id: "image-1",
             search_id: "search-1",
             options: &options,
-            patterns: &options.keys,
-            keyword_count: options.keys.len(),
+            patterns: &patterns_of(&options),
             matchers: &matchers,
             cancel_flag: &CancellationToken::new(),
             on_progress: &|_: u64, _: u64, _: u64, _: u64| {},

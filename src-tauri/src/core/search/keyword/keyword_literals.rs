@@ -43,9 +43,9 @@ const MIN_TIMED_BYTES: usize = 32 * 1024;
 
 /// Hit and range buffers reused from window to window.
 #[derive(Debug, Default)]
-pub struct MatchScratch {
+pub(super) struct LiteralScratch {
     hits: Vec<LiteralHit>,
-    seen_ranges: HashSet<(usize, usize)>,
+    seen_ranges: HashSet<(usize, usize, bool)>,
     raw: Vec<RawHit>,
     walk: WalkScratch,
     choice: ScanChoice,
@@ -192,12 +192,12 @@ fn encode_patterns(
             }
         }
         for variant in variants {
-            // A non-ASCII variant has no bytes in ASCII (`encode` would
-            // substitute its UTF-8 bytes and produce false hits): skip it.
-            if encoding == SearchEncoding::Ascii && !variant.is_ascii() {
+            // A variant the encoding cannot express has no bytes there:
+            // ASCII would take its UTF-8 bytes and GBK a character reference,
+            // both false hits.
+            let Some(bytes) = encoding.encode_exact(&variant) else {
                 continue;
-            }
-            let bytes = encoding.encode(&variant);
+            };
             if bytes.is_empty() {
                 continue;
             }
@@ -211,8 +211,12 @@ fn encode_patterns(
 }
 
 impl LiteralMatcher {
+    /// `keywords` report hits as `keyword_indexes` say; `raw` are byte patterns with
+    /// their pattern index.
     fn build(
         keywords: &[String],
+        keyword_indexes: &[usize],
+        raw: &[(usize, Vec<u8>)],
         encodings: &[SearchEncoding],
         case_sensitive: bool,
     ) -> Option<Self> {
@@ -227,14 +231,17 @@ impl LiteralMatcher {
         for &folded in kinds {
             let mut seen = HashSet::new();
             for (rank, &encoding) in encodings.iter().enumerate() {
-                let (encoded, keyword_indices) =
+                let (encoded, positions) =
                     encode_patterns(keywords, encoding, case_sensitive, folded);
-                for (bytes, keyword_index) in encoded.into_iter().zip(keyword_indices) {
+                for (bytes, position) in encoded.into_iter().zip(positions) {
                     if seen.insert(bytes.clone()) {
                         patterns.push(bytes);
                         let source = PatternSource {
                             encoding,
-                            keyword_index,
+                            keyword_index: keyword_indexes
+                                .get(position)
+                                .copied()
+                                .unwrap_or(position),
                             // Within one encoding an exact hit outranks a
                             // folded one.
                             priority: rank * 2 + usize::from(folded),
@@ -244,6 +251,22 @@ impl LiteralMatcher {
                     }
                 }
             }
+        }
+        // Byte patterns are exact and have no encoding. They are kept apart from the keywords:
+        // a byte pattern and a keyword with the same bytes both report the hit.
+        let mut seen_raw = HashSet::new();
+        for (pattern_index, bytes) in raw {
+            if bytes.is_empty() || !seen_raw.insert(bytes.clone()) {
+                continue;
+            }
+            patterns.push(bytes.clone());
+            let source = PatternSource {
+                encoding: SearchEncoding::Raw,
+                keyword_index: *pattern_index,
+                priority: usize::MAX,
+                exact_bytes: None,
+            };
+            sources.push((source, false));
         }
         if patterns.is_empty() {
             return None;
@@ -358,8 +381,17 @@ impl LiteralMatcher {
 }
 
 impl LiteralMatchers {
-    pub fn build(keywords: &[String], encodings: &[SearchEncoding], case_sensitive: bool) -> Self {
-        let matcher = LiteralMatcher::build(keywords, encodings, case_sensitive);
+    /// The keyword automaton: `keywords` in every selected encoding, reporting hits as
+    /// `keyword_indexes` say, and the byte patterns of `raw`.
+    pub fn build(
+        keywords: &[String],
+        keyword_indexes: &[usize],
+        raw: &[(usize, Vec<u8>)],
+        encodings: &[SearchEncoding],
+        case_sensitive: bool,
+    ) -> Self {
+        let matcher =
+            LiteralMatcher::build(keywords, keyword_indexes, raw, encodings, case_sensitive);
         let max_pattern_len = matcher
             .as_ref()
             .map_or(0, |matcher| matcher.max_pattern_len);
@@ -374,12 +406,12 @@ impl LiteralMatchers {
         buffer: &[u8],
         carry_len: usize,
         out: &mut Vec<ByteHit>,
-        scratch: &mut MatchScratch,
+        scratch: &mut LiteralScratch,
     ) {
         let Some(matcher) = &self.matcher else {
             return;
         };
-        let MatchScratch {
+        let LiteralScratch {
             hits,
             seen_ranges,
             raw,
@@ -400,7 +432,8 @@ impl LiteralMatchers {
         // An exact and a folded pattern can hit the same range. The encoding
         // priority decides which one reports it: a lower-priority exact hit
         // must not get ahead of a higher-priority folded one. The sort is
-        // stable, so overlapping hits of one encoding keep their order.
+        // stable, so overlapping hits of one encoding keep their order. A
+        // byte pattern reports its range whatever a keyword does.
         if seen_ranges.capacity() > SCRATCH_RANGES_KEEP {
             *seen_ranges = HashSet::new();
         } else {
@@ -408,7 +441,8 @@ impl LiteralMatchers {
         }
         hits.sort_by_key(|found| found.priority);
         for found in hits.iter() {
-            if seen_ranges.insert((found.hit.start, found.hit.len)) {
+            let raw = found.hit.encoding == SearchEncoding::Raw;
+            if seen_ranges.insert((found.hit.start, found.hit.len, raw)) {
                 out.push(found.hit);
             }
         }

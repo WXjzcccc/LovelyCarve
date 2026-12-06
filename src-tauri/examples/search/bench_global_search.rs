@@ -62,7 +62,8 @@ use lovelycarve_lib::core::search::global_search::{
     self, GlobalSearchOptions, GlobalSearchParams, GlobalSearchScope, ScanTuning,
 };
 use lovelycarve_lib::core::search::global_search_store;
-use lovelycarve_lib::core::search::keyword::keyword_search::MatcherSet;
+use lovelycarve_lib::core::search::keyword::keyword_pattern::normalize_patterns;
+use lovelycarve_lib::core::search::keyword::keyword_search::{describe_issues, MatcherSet};
 use lovelycarve_lib::core::{casework::case_ledger, casework::case_paths};
 use tokio_util::sync::CancellationToken;
 
@@ -601,6 +602,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let options = GlobalSearchOptions {
+        patterns: Vec::new(),
         keys: args.keys.clone(),
         regexes: args.regexes.clone(),
         codepages: args.codepages.clone(),
@@ -618,10 +620,9 @@ fn main() -> anyhow::Result<()> {
         global_cap: args.global_cap,
     };
     let encodings = global_search::resolve_encodings(&options.codepages)?;
-    let matchers = MatcherSet::build_plan(&args.keys, &args.regexes, args.match_case, &encodings)
-        .map_err(|err| anyhow::anyhow!(err))?;
-    let mut patterns = args.keys.clone();
-    patterns.extend(args.regexes.iter().cloned());
+    let patterns = normalize_patterns(&options.patterns, &options.keys, &options.regexes);
+    let matchers = MatcherSet::build_patterns(&patterns, args.match_case, &encodings)
+        .map_err(|issues| anyhow::anyhow!(describe_issues(&patterns, &issues)))?;
     println!(
         "search:  keys={:?} regexes={:?} codepages={:?} match_case={} per_file_cap={} global_cap={} calc_hash={}",
         args.keys,
@@ -657,7 +658,6 @@ fn main() -> anyhow::Result<()> {
             search_id: &search_id,
             options: &options,
             patterns: &patterns,
-            keyword_count: args.keys.len(),
             matchers: &matchers,
             cancel_flag: &cancel,
             on_progress: &on_progress,

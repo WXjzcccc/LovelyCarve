@@ -73,6 +73,7 @@ use crate::core::search::global_search_scan::{
     ScanPool, ScanSource, ScanStats, SourceOutcome, Throttle, WorkQueue, WAITING_WORKERS,
 };
 use crate::core::search::global_search_store::{GlobalSearchHit, HitWriter};
+use crate::core::search::keyword::keyword_pattern::{PatternKind, SearchPattern};
 use crate::core::search::keyword::keyword_search::{MatcherSet, SearchEncoding};
 
 /// Number of hits written per batch, which bounds transaction size and visibility latency.
@@ -129,10 +130,13 @@ pub struct GlobalSearchScope {
 /// Complete search parameters in the snake_case wire format.
 #[derive(Debug, Clone, Deserialize)]
 pub struct GlobalSearchOptions {
-    /// Keywords, one per line.
+    /// The patterns in the user's order: text, regex or hex.
+    #[serde(default)]
+    pub patterns: Vec<SearchPattern>,
+    /// Keywords, merged after `patterns` as text patterns.
     #[serde(default)]
     pub keys: Vec<String>,
-    /// Regular expressions, one per line.
+    /// Regular expressions, merged after `keys` as regex patterns.
     #[serde(default)]
     pub regexes: Vec<String>,
     /// Encoding labels; an empty list means all encodings.
@@ -172,9 +176,8 @@ pub struct GlobalSearchParams<'a> {
     pub image_id: &'a str,
     pub search_id: &'a str,
     pub options: &'a GlobalSearchOptions,
-    /// Combined pattern order, keywords followed by regexes, matching `MatcherSet` indexes.
-    pub patterns: &'a [String],
-    pub keyword_count: usize,
+    /// The normalized patterns, numbered as the `MatcherSet` numbers them.
+    pub patterns: &'a [SearchPattern],
     pub matchers: &'a MatcherSet,
     pub cancel_flag: &'a CancellationToken,
     pub on_progress: ProgressSink<'a>,
@@ -200,8 +203,11 @@ pub struct GlobalSearchSummary {
     pub search_id: String,
     /// `success` | `cancelled` | `failed`。
     pub status: String,
+    /// The text and regex patterns, as earlier versions listed them.
     pub keyword_list: Vec<String>,
     pub regex_list: Vec<String>,
+    /// Every pattern of the search, in order.
+    pub patterns: Vec<SearchPattern>,
     pub codepages: Vec<String>,
     pub matched_file_count: u64,
     pub total_matches: u64,

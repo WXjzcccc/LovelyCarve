@@ -1,270 +1,695 @@
-//! Multi-encoding regex search and mapping of matches to source byte offsets.
+//! The regex channel of the keyword engine: every regex is compiled once by
+//! the vendored `grep-regex` and searched on raw bytes and on decoded text,
+//! window by window, each window going on from where the previous one
+//! settled.
 //!
-//! The keyword path uses literal Aho-Corasick matching.
-//! [`crate::core::search::keyword::keyword_search::MatcherSet`] combines the regex and keyword
-//! paths within one scan.
-//!
-//! - **ASCII and UTF-8.** Run `regex::bytes::Regex` on the raw buffer. Pattern text already uses
-//!   the target bytes, matches give byte offsets, and the regex syntax remains intact. A pure ASCII
-//!   pattern needs only the ASCII engine when both paths apply.
-//! - **GBK and UTF-16.** Decode lossily and run `regex::Regex` on text. Matching encoded bytes
-//!   would split character classes and mix regex syntax with encoding bytes, such as UTF-16 high
-//!   zero bytes. Map matches back using UTF-16 code units (two for supplementary characters) or
-//!   actual GBK decoder consumption from [`crate::core::search::keyword::gbk_units`]. 0x80,
-//!   four-byte sequences, and malformed input do not have widths that can be inferred from the
-//!   decoded character. Decode once for all regexes using an encoding.
-//! - **Required-literal prefilter.** [`required_literals`] derives alternatives such that every
-//!   match contains at least one. Search their encodings in raw bytes first and skip decoding and
-//!   regex matching on blocks that contain none. Use only literals that correspond to source bytes:
-//!   UTF-16 characters except the replacement character, and ASCII fragments for GBK because
-//!   GB18030 can represent non-ASCII characters in multiple byte forms.
-//! - **Chunk boundaries.** Drop matches wholly inside carry (`start + len <= carry_len`) because
-//!   the previous block reported them. Keep matches that cross the boundary. Variable-length
-//!   regexes have no maximum pattern length, so use [`REGEX_CARRY_BYTES`] and accept that matches
-//!   spanning more than this window may be missed.
-//! - **Match semantics.** Skip empty matches such as empty `a*` matches. Regex uses its standard
-//!   leftmost-first non-overlapping matching. The keyword matcher reports overlaps.
+//! - **Semantics.** Multi-line with CRLF: `^` and `$` match at line breaks
+//!   (`\n` and `\r\n`), `.` matches anything but a line break unless the
+//!   pattern says `(?s)`, and a match may span lines (`\s`, `\n`). Case is
+//!   folded unless the search matches case; a pattern's own `(?i)` / `(?-i)`
+//!   wins. Empty matches are skipped; the matches of one regex do not
+//!   overlap.
+//! - **Paths.** A regex that only matches valid UTF-8 runs on the raw bytes
+//!   for ASCII or UTF-8 (one of them: a pure ASCII pattern takes the ASCII
+//!   label when both are selected) and on the text GBK and UTF-16 decode to.
+//!   A regex that can match other bytes (`(?-u)\xFF`) runs on the raw bytes
+//!   only, whatever the encodings, and its hits carry no encoding
+//!   ([`SearchEncoding::Raw`]). So does a byte pattern given as an HIR. One
+//!   compiled matcher serves every path of a regex.
+//! - **Decoded text.** A window is decoded once per text encoding, from a
+//!   character boundary shortly before where its searches resume (UTF-16 at
+//!   even source offsets, GBK at a byte that no character continues
+//!   through), and match spans map back to source bytes through marks every
+//!   [`MARK_EVERY`] characters. GBK widths come from
+//!   [`crate::core::search::keyword::gbk_units`]. A prefilter of the
+//!   vendored crate's inner literals, encoded for the target encoding, skips
+//!   decoding where none of them occurs.
+//! - **Windows.** Every search path resumes where the previous window
+//!   settled it. In a window that is not the last one, a match is settled
+//!   only if it starts more than the regex's reach before the end of the
+//!   window: its longest match (in source bytes; twice the UTF-8 length on
+//!   decoded text) plus [`LOOK_MARGIN`], at most [`REGEX_CARRY_BYTES`]. Later
+//!   matches wait for the next window, which holds them whole. A match no
+//!   longer than the reach is therefore found exactly as one search over the
+//!   whole source finds it; a longer match of an unbounded regex is cut at
+//!   the end of its window.
 
 use std::collections::HashSet;
 
 use aho_corasick::AhoCorasick;
-use regex::bytes::Regex as ByteRegex;
-use regex::Regex as TextRegex;
-use regex_syntax::hir::{Class, Hir, HirKind};
+use grep_matcher::Matcher;
+use grep_regex::{RegexMatcher, RegexMatcherBuilder};
+use regex_syntax::hir::Hir;
 
 use crate::core::search::keyword::gbk_units::GbkUnits;
 use crate::core::search::keyword::keyword_search::{ByteHit, SearchEncoding};
 
-/// Fixed carry window for regexes. A 64 KiB window covers typical cross-block matches and adds
-/// roughly 1.5% repeat scanning to a 4 MiB block.
+/// The longest reach a regex keeps for a match that may continue in the next
+/// window. A match of an unbounded regex longer than this is cut at the end
+/// of a window.
 pub const REGEX_CARRY_BYTES: usize = 64 * 1024;
 
-/// Maximum number of required literals, which also caps case-insensitive combinations obtained by
-/// expanding character classes.
-const MAX_REQUIRED_LITERALS: usize = 64;
-/// Maximum characters in a required literal.
-const MAX_REQUIRED_LITERAL_CHARS: usize = 32;
-/// Maximum size of a character class expanded into literals, including `(?i)` case variants.
-const MAX_CLASS_LITERALS: usize = 8;
+/// Source bytes on either side of a match that can decide it: look-around
+/// assertions read one character next to the match, up to four bytes in
+/// UTF-8, two UTF-16 units or one four-byte GB18030 sequence.
+const LOOK_MARGIN: usize = 8;
 
-/// One regex that searches raw ASCII or UTF-8 bytes directly.
-struct ByteMatcher {
-    encoding: SearchEncoding,
-    regex_index: usize,
-    re: ByteRegex,
+/// One mark per this many decoded characters maps text offsets to source
+/// offsets.
+const MARK_EVERY: usize = 64;
+
+/// Compile limits: the NFA of one regex, and the lazy DFA cache each search
+/// thread keeps for it.
+const NFA_SIZE_LIMIT: usize = 10 << 20;
+const DFA_CACHE_LIMIT: usize = 4 << 20;
+
+/// The text encodings a regex can be searched in after decoding, in priority
+/// order.
+const TEXT_ENCODINGS: [SearchEncoding; 3] = [
+    SearchEncoding::Utf16Le,
+    SearchEncoding::Utf16Be,
+    SearchEncoding::Gbk,
+];
+
+/// A regex to compile, and the pattern index its hits report.
+pub struct RegexSpec {
+    pub pattern_index: usize,
+    pub source: RegexSource,
 }
 
-/// All text regexes for one encoding. They share one decode per block.
-struct TextGroup {
-    encoding: SearchEncoding,
-    matchers: Vec<TextMatcher>,
+/// How a regex is given.
+pub enum RegexSource {
+    /// As the user wrote it: searched on raw bytes and on decoded text.
+    Text(String),
+    /// A byte pattern built as an HIR: searched on raw bytes only, its hits
+    /// reported in `encoding`.
+    Bytes { hir: Hir, encoding: SearchEncoding },
 }
 
-/// One regex on the decoded-text path.
-struct TextMatcher {
-    regex_index: usize,
-    re: TextRegex,
-    /// Required literal bytes in this encoding. If the raw buffer contains none, it cannot match.
-    /// `None` means prefiltering was unavailable, and each block is decoded and matched.
+/// Why a regex could not be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegexBuildError {
+    pub pattern_index: usize,
+    pub kind: RegexErrorKind,
+}
+
+/// What is wrong with a regex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegexErrorKind {
+    /// It does not parse or translate. `code` names the problem (see
+    /// [`syntax_code`]); `span` holds byte offsets in the pattern when the
+    /// error points at a place.
+    Syntax {
+        code: &'static str,
+        message: String,
+        span: Option<(usize, usize)>,
+    },
+    /// Its compiled form exceeds the size limit.
+    TooLarge { limit: usize },
+    /// It can only match the empty string, which hits nothing.
+    EmptyOnly,
+    /// None of the selected encodings can express it (a non-ASCII pattern
+    /// with ASCII alone).
+    NoEncoding,
+}
+
+/// One decoded-text path of a regex.
+struct TextPath {
+    encoding: SearchEncoding,
+    /// The regex's inner literals in this encoding: a window from which none
+    /// occurs past the resume point cannot match. `None` when the regex has
+    /// no usable literals.
     prefilter: Option<AhoCorasick>,
 }
 
-/// Regex matcher for a group of patterns across encodings.
+/// One compiled regex and its search paths.
+struct CompiledRegex {
+    matcher: RegexMatcher,
+    pattern_index: usize,
+    /// The raw-byte path and the encoding its hits report.
+    byte_path: Option<SearchEncoding>,
+    text_paths: Vec<TextPath>,
+    /// Source bytes before the end of a window within which a match is left
+    /// to the next window: the reach of the longest match plus
+    /// [`LOOK_MARGIN`].
+    defer: usize,
+    /// The cursor slot of the byte path, followed by one per text path.
+    slot: usize,
+}
+
+impl CompiledRegex {
+    fn byte_slot(&self) -> usize {
+        self.slot
+    }
+
+    fn text_slot(&self, path: usize) -> usize {
+        self.slot + usize::from(self.byte_path.is_some()) + path
+    }
+}
+
+/// The compiled regexes of one search.
 pub struct RegexMatcherSet {
-    byte_matchers: Vec<ByteMatcher>,
-    /// Order by [`SearchEncoding::ALL`] so the first match wins during cross-encoding
-    /// deduplication.
-    text_groups: Vec<TextGroup>,
-    pattern_base: usize,
+    regexes: Vec<CompiledRegex>,
+    slots: usize,
     /// A regex has positional assertions (`^`, `$`, `\b`, ...): its hits
-    /// depend on where the buffer starts and ends, not on the bytes alone.
+    /// depend on the bytes around them, not on the bytes it covers alone.
     position_dependent: bool,
+    /// The longest match in source bytes over all paths, `None` when a regex
+    /// is unbounded.
+    max_match_len: Option<usize>,
+    /// Bytes a window must carry into the next one.
+    carry: usize,
+    /// Off in tests that compare results with and without the text
+    /// prefilters.
+    prefilters: bool,
+}
+
+/// Where each search path of an item goes on in its next window.
+#[derive(Debug, Clone, Default)]
+pub struct RegexCursor {
+    /// Absolute source offset per path slot.
+    resume: Vec<u64>,
+}
+
+/// One scan window: `bytes` start at source offset `start`; `last` when the
+/// source ends with it.
+#[derive(Debug, Clone, Copy)]
+pub struct RegexWindow<'a> {
+    pub bytes: &'a [u8],
+    pub start: u64,
+    pub last: bool,
+}
+
+/// Buffers a worker reuses across windows.
+#[derive(Debug, Default)]
+pub struct RegexScratch {
+    text: TextWindow,
+    seen: HashSet<(usize, usize, usize)>,
+    /// Per regex, whether its text path in the current encoding is searched
+    /// this window.
+    searched: Vec<bool>,
 }
 
 impl RegexMatcherSet {
-    /// Compile the caller's deduplicated regexes for selected encodings. Report compilation errors
-    /// by pattern and error, removing duplicates across encodings. Continue to build usable
-    /// matchers and let the caller decide whether to reject the search as invalid input.
+    /// Compile `specs` for the selected `encodings` (normalized, in
+    /// [`SearchEncoding::ALL`] order). Every failure is reported, one per
+    /// pattern index.
     pub fn build(
-        patterns: &[String],
+        specs: &[RegexSpec],
         case_sensitive: bool,
         encodings: &[SearchEncoding],
-        pattern_base: usize,
-    ) -> (Self, Vec<String>) {
-        let flags = format!("{}(?s)", if case_sensitive { "" } else { "(?i)" });
-        let mut byte_matchers = Vec::new();
-        let mut text_groups: Vec<TextGroup> = Vec::new();
+    ) -> Result<Self, Vec<RegexBuildError>> {
+        let mut builder = RegexMatcherBuilder::new();
+        builder
+            .case_insensitive(!case_sensitive)
+            .multi_line(true)
+            .crlf(true)
+            .line_terminator(None)
+            .dot_matches_new_line(false)
+            .unicode(true)
+            .size_limit(NFA_SIZE_LIMIT)
+            .dfa_size_limit(DFA_CACHE_LIMIT);
+        let ascii = encodings.contains(&SearchEncoding::Ascii);
+        let utf8 = encodings.contains(&SearchEncoding::Utf8);
+        let mut regexes = Vec::with_capacity(specs.len());
         let mut failures = Vec::new();
-        let mut seen_failures = HashSet::new();
-        let ascii_selected = encodings.contains(&SearchEncoding::Ascii);
-        let required: Vec<Option<Vec<String>>> = patterns
-            .iter()
-            .map(|pattern| required_literals(&format!("{flags}{pattern}")))
-            .collect();
-        for encoding in encodings {
-            for (regex_index, pattern) in patterns.iter().enumerate() {
-                let source = format!("{flags}{pattern}");
-                let built: Result<(), String> = match encoding {
-                    // The ASCII path accepts only ASCII patterns. Other patterns are covered by
-                    // UTF-8, GBK, or UTF-16.
-                    SearchEncoding::Ascii if !pattern.is_ascii() => Ok(()),
-                    // A pure ASCII pattern shares the same regex and hits across ASCII and UTF-8.
-                    // Skip a second scan that would only produce cross-encoding duplicates.
-                    SearchEncoding::Utf8 if ascii_selected && pattern.is_ascii() => Ok(()),
-                    SearchEncoding::Ascii | SearchEncoding::Utf8 => ByteRegex::new(&source)
-                        .map(|re| {
-                            byte_matchers.push(ByteMatcher {
-                                encoding: *encoding,
-                                regex_index,
-                                re,
-                            });
-                        })
-                        .map_err(|err| err.to_string()),
-                    SearchEncoding::Gbk | SearchEncoding::Utf16Le | SearchEncoding::Utf16Be => {
-                        TextRegex::new(&source)
-                            .map(|re| {
-                                let prefilter = required[regex_index]
-                                    .as_deref()
-                                    .and_then(|literals| encoded_prefilter(literals, *encoding));
-                                let matcher = TextMatcher {
-                                    regex_index,
-                                    re,
-                                    prefilter,
-                                };
-                                match text_groups
-                                    .iter_mut()
-                                    .find(|group| group.encoding == *encoding)
-                                {
-                                    Some(group) => group.matchers.push(matcher),
-                                    None => text_groups.push(TextGroup {
-                                        encoding: *encoding,
-                                        matchers: vec![matcher],
-                                    }),
-                                }
-                            })
-                            .map_err(|err| err.to_string())
+        let mut slots = 0usize;
+        for spec in specs {
+            let fail = |kind| RegexBuildError {
+                pattern_index: spec.pattern_index,
+                kind,
+            };
+            let (built, raw_encoding, pattern_ascii) = match &spec.source {
+                RegexSource::Text(pattern) => (builder.build(pattern), None, pattern.is_ascii()),
+                RegexSource::Bytes { hir, encoding } => {
+                    (builder.build_hir(hir.clone()), Some(*encoding), true)
+                }
+            };
+            let matcher = match built {
+                Ok(matcher) => matcher,
+                Err(err) => {
+                    failures.push(fail(build_error_kind(&err)));
+                    continue;
+                }
+            };
+            let properties = matcher.hir().properties();
+            if properties.maximum_len() == Some(0) {
+                failures.push(fail(RegexErrorKind::EmptyOnly));
+                continue;
+            }
+            let (byte_path, text_encodings): (Option<SearchEncoding>, Vec<SearchEncoding>) =
+                match raw_encoding {
+                    Some(encoding) => (Some(encoding), Vec::new()),
+                    None if !properties.is_utf8() => (Some(SearchEncoding::Raw), Vec::new()),
+                    None => {
+                        let byte_path = if ascii && pattern_ascii {
+                            Some(SearchEncoding::Ascii)
+                        } else {
+                            utf8.then_some(SearchEncoding::Utf8)
+                        };
+                        let text = TEXT_ENCODINGS
+                            .iter()
+                            .copied()
+                            .filter(|encoding| encodings.contains(encoding))
+                            .collect();
+                        (byte_path, text)
                     }
                 };
-                if let Err(message) = built {
-                    let failure = format!("{pattern}: {message}");
-                    if seen_failures.insert(failure.clone()) {
-                        failures.push(failure);
-                    }
-                }
+            if byte_path.is_none() && text_encodings.is_empty() {
+                failures.push(fail(RegexErrorKind::NoEncoding));
+                continue;
             }
+            let literals = if text_encodings.is_empty() {
+                None
+            } else {
+                grep_regex::inner_literals(matcher.hir()).map(|literals| text_literals(&literals))
+            };
+            let text_paths: Vec<TextPath> = text_encodings
+                .into_iter()
+                .map(|encoding| TextPath {
+                    encoding,
+                    prefilter: literals
+                        .as_deref()
+                        .and_then(|literals| encoded_prefilter(literals, encoding)),
+                })
+                .collect();
+            let max_len = properties.maximum_len();
+            let reach = |scale: usize| {
+                max_len.map_or(REGEX_CARRY_BYTES, |len| {
+                    len.saturating_mul(scale).min(REGEX_CARRY_BYTES)
+                })
+            };
+            let reach = if text_paths.is_empty() {
+                reach(1)
+            } else {
+                reach(2)
+            };
+            let slot = slots;
+            slots += usize::from(byte_path.is_some()) + text_paths.len();
+            regexes.push(CompiledRegex {
+                matcher,
+                pattern_index: spec.pattern_index,
+                byte_path,
+                text_paths,
+                defer: reach + LOOK_MARGIN,
+                slot,
+            });
         }
-        // A pattern that does not parse counts as position-dependent; the
-        // compile above has already reported it as a failure.
-        let position_dependent = patterns.iter().any(|pattern| {
-            regex_syntax::parse(&format!("{flags}{pattern}"))
-                .map_or(true, |hir| !hir.properties().look_set().is_empty())
-        });
-        (
-            Self {
-                byte_matchers,
-                text_groups,
-                pattern_base,
-                position_dependent,
-            },
-            failures,
-        )
+        if !failures.is_empty() {
+            return Err(failures);
+        }
+        let position_dependent = regexes
+            .iter()
+            .any(|regex| !regex.matcher.hir().properties().look_set().is_empty());
+        let max_match_len = regexes
+            .iter()
+            .map(|regex| {
+                let len = regex.matcher.hir().properties().maximum_len()?;
+                Some(if regex.text_paths.is_empty() {
+                    len
+                } else {
+                    len.saturating_mul(2)
+                })
+            })
+            .try_fold(0usize, |longest, len| Some(longest.max(len?)));
+        let carry = regexes
+            .iter()
+            .map(|regex| regex.defer + LOOK_MARGIN)
+            .max()
+            .unwrap_or(0);
+        Ok(Self {
+            regexes,
+            slots,
+            position_dependent,
+            max_match_len,
+            carry,
+            prefilters: true,
+        })
     }
 
-    /// Whether no matcher was built because no selected encoding can express any regex.
+    /// Whether no regex was given.
     pub fn is_empty(&self) -> bool {
-        self.byte_matchers.is_empty() && self.text_groups.is_empty()
+        self.regexes.is_empty()
     }
 
     /// Whether a regex has positional assertions. Such a regex can give
     /// different results over buffers with the same bytes and different
-    /// lengths (see
+    /// surroundings (see
     /// [`crate::core::search::keyword::keyword_search::MatcherSet::zero_windows_never_match`]).
     pub fn position_dependent(&self) -> bool {
         self.position_dependent
     }
 
-    /// Append regex matches from carry and the new block. Deduplicate the same start, length, and
-    /// regex across encodings. Distinct regexes can report the same span. Drop zero-length matches.
-    pub fn scan_chunk(&self, buffer: &[u8], carry_len: usize, out: &mut Vec<ByteHit>) {
-        let mut seen: HashSet<(usize, usize, usize)> = HashSet::new();
-        for matcher in &self.byte_matchers {
-            let keyword_index = self.pattern_base + matcher.regex_index;
-            for hit in matcher.re.find_iter(buffer) {
-                let start = hit.start();
-                let len = hit.end() - start;
-                if len == 0 || start + len <= carry_len {
-                    continue;
-                }
-                if seen.insert((start, len, keyword_index)) {
-                    out.push(ByteHit {
-                        start,
-                        len,
-                        keyword_index,
-                        encoding: matcher.encoding,
-                    });
-                }
-            }
+    /// The longest match in source bytes, `None` when a regex is unbounded.
+    pub fn max_match_len(&self) -> Option<usize> {
+        self.max_match_len
+    }
+
+    /// Bytes a window must carry into the next one: the longest deferral
+    /// plus look-behind room for where the searches resume.
+    pub fn carry_len(&self) -> usize {
+        self.carry
+    }
+
+    /// The encodings the regexes of `pattern_index` are searched in, in
+    /// [`SearchEncoding::ALL`] order; [`SearchEncoding::Raw`] for raw bytes.
+    pub fn encodings_of(&self, pattern_index: usize) -> Vec<SearchEncoding> {
+        let mut encodings: Vec<SearchEncoding> = self
+            .regexes
+            .iter()
+            .filter(|regex| regex.pattern_index == pattern_index)
+            .flat_map(|regex| {
+                regex
+                    .byte_path
+                    .into_iter()
+                    .chain(regex.text_paths.iter().map(|path| path.encoding))
+            })
+            .collect();
+        encodings.sort();
+        encodings.dedup();
+        encodings
+    }
+
+    /// A cursor for an item whose first window starts at `start`.
+    pub fn cursor(&self, start: u64) -> RegexCursor {
+        RegexCursor {
+            resume: vec![start; self.slots],
         }
-        for group in &self.text_groups {
-            let mut decoded: Option<String> = None;
-            for matcher in &group.matchers {
-                if let Some(prefilter) = &matcher.prefilter {
-                    if !prefilter.is_match(buffer) {
-                        continue;
+    }
+
+    /// Without the text prefilters, for tests that compare the results.
+    #[cfg(test)]
+    pub(crate) fn without_prefilters(mut self) -> Self {
+        self.prefilters = false;
+        self
+    }
+
+    /// Append the hits `window` settles, positions relative to the window.
+    /// The same span of one regex found on several paths is reported once,
+    /// in the encoding that comes first in [`SearchEncoding::ALL`].
+    pub fn scan(
+        &self,
+        window: RegexWindow<'_>,
+        cursor: &mut RegexCursor,
+        out: &mut Vec<ByteHit>,
+        scratch: &mut RegexScratch,
+    ) {
+        if self.regexes.is_empty() {
+            return;
+        }
+        if cursor.resume.len() != self.slots {
+            cursor.resume = vec![window.start; self.slots];
+        }
+        let buffer = window.bytes;
+        let RegexScratch {
+            text,
+            seen,
+            searched,
+        } = scratch;
+        seen.clear();
+        for regex in &self.regexes {
+            let Some(encoding) = regex.byte_path else {
+                continue;
+            };
+            let slot = regex.byte_slot();
+            let from = relative(cursor.resume[slot], window.start, buffer.len());
+            let Some(limit) = settle_limit(window, regex.defer, from) else {
+                continue;
+            };
+            let resume = settle(
+                &regex.matcher,
+                buffer,
+                from,
+                limit,
+                Haystack::Bytes,
+                |start, end| {
+                    push_hit(out, seen, start, end - start, regex.pattern_index, encoding);
+                },
+            );
+            cursor.resume[slot] = window.start + resume.min(buffer.len()) as u64;
+        }
+        for encoding in TEXT_ENCODINGS {
+            // Which regexes search this encoding now, and the earliest place
+            // any of them resumes: decoding starts shortly before it.
+            searched.clear();
+            let mut earliest: Option<usize> = None;
+            for regex in &self.regexes {
+                let path = regex
+                    .text_paths
+                    .iter()
+                    .position(|path| path.encoding == encoding);
+                let wanted = path.is_some_and(|path| {
+                    let slot = regex.text_slot(path);
+                    let from = relative(cursor.resume[slot], window.start, buffer.len());
+                    let Some(limit) = settle_limit(window, regex.defer, from) else {
+                        return false;
+                    };
+                    let prefilter = regex.text_paths[path].prefilter.as_ref();
+                    if self.prefilters
+                        && prefilter.is_some_and(|prefilter| !prefilter.is_match(&buffer[from..]))
+                    {
+                        // No required literal past the resume point: no match
+                        // starts before the limit.
+                        cursor.resume[slot] =
+                            window.start + from.max(limit).min(buffer.len()) as u64;
+                        return false;
                     }
-                }
-                let text = decoded.get_or_insert_with(|| group.encoding.decode_to_string(buffer));
-                let keyword_index = self.pattern_base + matcher.regex_index;
-                // find_iter returns non-overlapping ranges sorted by start.
-                let spans: Vec<(usize, usize)> = matcher
-                    .re
-                    .find_iter(text)
-                    .map(|hit| (hit.start(), hit.end()))
-                    .filter(|(start, end)| end > start)
-                    .collect();
-                if spans.is_empty() {
+                    earliest = Some(earliest.map_or(from, |earliest| earliest.min(from)));
+                    true
+                });
+                searched.push(wanted);
+            }
+            let Some(earliest) = earliest else {
+                continue;
+            };
+            let start = decode_start(encoding, buffer, window.start, earliest);
+            text.decode(encoding, buffer, start);
+            for (regex, wanted) in self.regexes.iter().zip(searched.iter()) {
+                if !wanted {
                     continue;
                 }
-                let mut emit = |start: usize, len: usize| {
-                    // Offsets are mapped character by character. An out-of-bounds range implies a
-                    // mismatch between the decoder and byte accounting. Drop it rather than
-                    // reporting the wrong offset.
-                    if start + len <= carry_len || start + len > buffer.len() {
-                        return;
-                    }
-                    if seen.insert((start, len, keyword_index)) {
-                        out.push(ByteHit {
-                            start,
-                            len,
-                            keyword_index,
-                            encoding: group.encoding,
-                        });
-                    }
+                let Some(path) = regex
+                    .text_paths
+                    .iter()
+                    .position(|path| path.encoding == encoding)
+                else {
+                    continue;
                 };
-                if group.encoding == SearchEncoding::Gbk {
-                    let mut units = GbkUnits::new(buffer);
-                    map_char_spans(text, &spans, |_| units.next().unwrap_or(1), &mut emit);
+                let slot = regex.text_slot(path);
+                let from = relative(cursor.resume[slot], window.start, buffer.len());
+                let Some(limit) = settle_limit(window, regex.defer, from) else {
+                    continue;
+                };
+                let text_from = text.text_at(buffer, from);
+                let text_limit = if limit > buffer.len() {
+                    usize::MAX
                 } else {
-                    map_char_spans(text, &spans, |ch| ch.len_utf16() * 2, &mut emit);
-                }
+                    text.text_at(buffer, limit)
+                };
+                let haystack = text.text.as_bytes();
+                let resume = settle(
+                    &regex.matcher,
+                    haystack,
+                    text_from,
+                    text_limit,
+                    Haystack::Text,
+                    |start, end| {
+                        let source_start = text.source_at(buffer, start);
+                        let source_end = text.source_at(buffer, end);
+                        push_hit(
+                            out,
+                            seen,
+                            source_start,
+                            source_end.saturating_sub(source_start),
+                            regex.pattern_index,
+                            encoding,
+                        );
+                    },
+                );
+                let resume = text.source_at(buffer, resume.min(haystack.len())).max(from);
+                cursor.resume[slot] = window.start + resume.max(limit.min(buffer.len())) as u64;
             }
         }
     }
 }
 
-/// Encode required literals as a byte prefilter for `encoding`. Keep each literal's longest
-/// contiguous fragment with an exact source-byte representation. A match containing the literal
-/// also contains that fragment. Exclude replacement characters for UTF-16 and keep only ASCII for
-/// GBK. If any literal has no usable fragment, discard the whole prefilter to avoid missing matches
-/// from that alternative.
+/// The kind of a build error of the vendored crate.
+fn build_error_kind(err: &grep_regex::Error) -> RegexErrorKind {
+    if let Some(limit) = err.size_limit() {
+        return RegexErrorKind::TooLarge { limit };
+    }
+    RegexErrorKind::Syntax {
+        code: syntax_code(err),
+        message: match err.syntax() {
+            Some(grep_regex::SyntaxError::Parse(parse)) => parse.kind().to_string(),
+            Some(grep_regex::SyntaxError::Translate(translate)) => translate.kind().to_string(),
+            _ => err.to_string(),
+        },
+        span: err
+            .location()
+            .map(|location| (location.start, location.end)),
+    }
+}
+
+/// A stable name for the common syntax errors, which the frontend words;
+/// `regexSyntax` for the rest, whose message says what it is.
+fn syntax_code(err: &grep_regex::Error) -> &'static str {
+    use regex_syntax::ast::ErrorKind as Parse;
+    use regex_syntax::hir::ErrorKind as Translate;
+    match err.syntax() {
+        Some(grep_regex::SyntaxError::Parse(parse)) => match parse.kind() {
+            Parse::GroupUnclosed => "regexGroupUnclosed",
+            Parse::GroupUnopened => "regexGroupUnopened",
+            Parse::ClassUnclosed => "regexClassUnclosed",
+            Parse::ClassRangeInvalid | Parse::ClassRangeLiteral => "regexClassRangeInvalid",
+            Parse::RepetitionMissing => "regexRepetitionMissing",
+            Parse::RepetitionCountInvalid
+            | Parse::RepetitionCountUnclosed
+            | Parse::RepetitionCountDecimalEmpty => "regexRepetitionCountInvalid",
+            Parse::EscapeUnrecognized => "regexEscapeUnrecognized",
+            Parse::EscapeUnexpectedEof => "regexEscapeIncomplete",
+            Parse::UnsupportedLookAround => "regexLookAround",
+            Parse::UnsupportedBackreference => "regexBackreference",
+            Parse::FlagUnrecognized => "regexFlagUnrecognized",
+            _ => "regexSyntax",
+        },
+        Some(grep_regex::SyntaxError::Translate(translate)) => match translate.kind() {
+            Translate::UnicodePropertyNotFound
+            | Translate::UnicodePropertyValueNotFound
+            | Translate::UnicodePerlClassNotFound => "regexUnicodeClass",
+            _ => "regexSyntax",
+        },
+        _ => "regexSyntax",
+    }
+}
+
+/// Append a hit unless the same span of the same pattern is already there.
+fn push_hit(
+    out: &mut Vec<ByteHit>,
+    seen: &mut HashSet<(usize, usize, usize)>,
+    start: usize,
+    len: usize,
+    pattern_index: usize,
+    encoding: SearchEncoding,
+) {
+    if len > 0 && seen.insert((start, len, pattern_index)) {
+        out.push(ByteHit {
+            start,
+            len,
+            keyword_index: pattern_index,
+            encoding,
+        });
+    }
+}
+
+/// `offset` relative to a window starting at `start`, clipped to the window.
+fn relative(offset: u64, start: u64, len: usize) -> usize {
+    usize::try_from(offset.saturating_sub(start))
+        .unwrap_or(usize::MAX)
+        .min(len)
+}
+
+/// Where matches stop being settled in `window` for a regex that defers the
+/// last `defer` bytes: matches starting before it are reported. Past the end
+/// of the window in the last one; `None` when nothing settles.
+fn settle_limit(window: RegexWindow<'_>, defer: usize, from: usize) -> Option<usize> {
+    if window.last {
+        return Some(usize::MAX);
+    }
+    let limit = window.bytes.len().saturating_sub(defer);
+    (limit > from).then_some(limit)
+}
+
+/// What a haystack holds, which decides how an empty match steps on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Haystack {
+    Bytes,
+    /// Valid UTF-8: steps go by whole characters.
+    Text,
+}
+
+/// Report the matches of `matcher` in `haystack` that start at or after
+/// `from` and before `limit`, leftmost first and not overlapping, and return
+/// where the next search goes on: past the last match, and at least at
+/// `limit`, since nothing before it can start a match that was not seen.
+fn settle(
+    matcher: &RegexMatcher,
+    haystack: &[u8],
+    from: usize,
+    limit: usize,
+    kind: Haystack,
+    mut emit: impl FnMut(usize, usize),
+) -> usize {
+    let mut at = from;
+    while at <= haystack.len() && at < limit {
+        let Ok(Some(found)) = matcher.find_at(haystack, at) else {
+            break;
+        };
+        if found.start() >= limit {
+            break;
+        }
+        if found.end() > found.start() {
+            emit(found.start(), found.end());
+            at = found.end();
+        } else {
+            at = step(haystack, found.end(), kind);
+        }
+    }
+    at.max(limit.min(haystack.len()))
+}
+
+/// The position after an empty match at `position`: the next byte, or the
+/// next character on text.
+fn step(haystack: &[u8], position: usize, kind: Haystack) -> usize {
+    match kind {
+        Haystack::Bytes => position + 1,
+        Haystack::Text => {
+            let width = haystack
+                .get(position)
+                .map_or(1, |&lead| utf8_width(lead).max(1));
+            position + width
+        }
+    }
+}
+
+/// The length of the UTF-8 sequence a lead byte starts.
+fn utf8_width(lead: u8) -> usize {
+    match lead {
+        0x00..=0x7F => 1,
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => 1,
+    }
+}
+
+/// The inner literals as text: the longest valid UTF-8 prefix of each (the
+/// extractor can cut a literal inside a character).
+fn text_literals(literals: &[Vec<u8>]) -> Vec<String> {
+    literals
+        .iter()
+        .map(|literal| match std::str::from_utf8(literal) {
+            Ok(text) => text.to_string(),
+            Err(err) => String::from_utf8_lossy(&literal[..err.valid_up_to()]).into_owned(),
+        })
+        .collect()
+}
+
+/// Encode required literals as a byte prefilter for `encoding`. Keep each
+/// literal's longest contiguous fragment with an exact source-byte
+/// representation; a match containing the literal also contains that
+/// fragment. Exclude replacement characters for UTF-16 and keep only ASCII
+/// for GBK, which can represent other characters in more than one byte form.
+/// If a literal has no usable fragment, there is no prefilter: matches of
+/// that alternative would be missed.
 fn encoded_prefilter(literals: &[String], encoding: SearchEncoding) -> Option<AhoCorasick> {
+    let keep: fn(char) -> bool = match encoding {
+        SearchEncoding::Gbk => |ch| ch.is_ascii(),
+        SearchEncoding::Utf16Le | SearchEncoding::Utf16Be => |ch| ch != '\u{FFFD}',
+        SearchEncoding::Ascii | SearchEncoding::Utf8 | SearchEncoding::Raw => return None,
+    };
     let mut needles: Vec<Vec<u8>> = Vec::new();
     for literal in literals {
-        let keep: fn(char) -> bool = match encoding {
-            SearchEncoding::Gbk => |ch| ch.is_ascii(),
-            SearchEncoding::Utf16Le | SearchEncoding::Utf16Be => |ch| ch != '\u{FFFD}',
-            SearchEncoding::Ascii | SearchEncoding::Utf8 => return None,
-        };
         let fragment = longest_run(literal, keep);
         if fragment.is_empty() {
             return None;
@@ -306,220 +731,173 @@ fn longest_run(text: &str, keep: fn(char) -> bool) -> &str {
     best
 }
 
-/// Literal characterization of the strings a regex fragment can match.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TextReq {
-    /// A match equals one of these literals, which may concatenate with adjacent nodes.
-    Exact(Vec<String>),
-    /// A match contains at least one of these literals.
-    Contains(Vec<String>),
-    /// No usable characterization.
-    Unknown,
-}
-
-/// Return required literals such that every match contains at least one. Return `None` when no
-/// literals can be inferred or an alternative is empty, and skip the text prefilter.
-fn required_literals(pattern: &str) -> Option<Vec<String>> {
-    let hir = regex_syntax::parse(pattern).ok()?;
-    let literals = match text_req(&hir) {
-        TextReq::Exact(literals) | TextReq::Contains(literals) => literals,
-        TextReq::Unknown => return None,
-    };
-    (!literals.is_empty() && literals.iter().all(|literal| !literal.is_empty())).then_some(literals)
-}
-
-fn text_req(hir: &Hir) -> TextReq {
-    match hir.kind() {
-        HirKind::Empty | HirKind::Look(_) => TextReq::Exact(vec![String::new()]),
-        HirKind::Literal(literal) => match std::str::from_utf8(&literal.0) {
-            Ok(text) => TextReq::Exact(vec![text.to_string()]),
-            Err(_) => TextReq::Unknown,
-        },
-        HirKind::Class(Class::Unicode(class)) => {
-            let mut chars = Vec::new();
-            for range in class.ranges() {
-                for ch in range.start()..=range.end() {
-                    if chars.len() == MAX_CLASS_LITERALS {
-                        return TextReq::Unknown;
-                    }
-                    chars.push(ch.to_string());
-                }
-            }
-            if chars.is_empty() {
-                TextReq::Unknown
-            } else {
-                TextReq::Exact(chars)
+/// Where decoding a window for `encoding` starts: a character boundary of a
+/// decode of the whole source, at least [`LOOK_MARGIN`] bytes before
+/// `earliest` (the first resume point) where the window allows. UTF-16 units
+/// sit at even source offsets. In GBK no character continues through a byte
+/// in `00..=2F` or `3A..=3F`, so the next character starts right after it;
+/// without one, decoding starts at the window's first byte.
+fn decode_start(
+    encoding: SearchEncoding,
+    buffer: &[u8],
+    window_start: u64,
+    earliest: usize,
+) -> usize {
+    let target = earliest.saturating_sub(LOOK_MARGIN).min(buffer.len());
+    match encoding {
+        SearchEncoding::Utf16Le | SearchEncoding::Utf16Be => {
+            let odd = (window_start + target as u64) % 2 == 1;
+            match (odd, target) {
+                (false, _) => target,
+                (true, 0) => 1.min(buffer.len()),
+                (true, _) => target - 1,
             }
         }
-        HirKind::Class(Class::Bytes(_)) => TextReq::Unknown,
-        HirKind::Capture(capture) => text_req(&capture.sub),
-        HirKind::Repetition(repetition) => {
-            if repetition.min == 0 {
-                return TextReq::Unknown;
-            }
-            match text_req(&repetition.sub) {
-                TextReq::Exact(literals) if repetition.max == Some(1) => TextReq::Exact(literals),
-                TextReq::Exact(literals) | TextReq::Contains(literals) => {
-                    TextReq::Contains(literals)
-                }
-                TextReq::Unknown => TextReq::Unknown,
-            }
-        }
-        HirKind::Concat(children) => concat_req(children),
-        HirKind::Alternation(children) => alternation_req(children),
-    }
-}
-
-/// In concatenations, combine neighboring exact alternatives by Cartesian product to form longer
-/// literals. Other nodes split these runs. A repetition that requires at least one match, such as
-/// `x+` or `x{2,}`, begins and ends with the inner match, so it can complete one run and start
-/// another. A fully exact concatenation remains exact. Otherwise select the most selective
-/// candidate run as a contains requirement.
-fn concat_req(children: &[Hir]) -> TextReq {
-    let mut candidates: Vec<Vec<String>> = Vec::new();
-    let mut run = vec![String::new()];
-    let mut exact = true;
-    for child in children {
-        if let HirKind::Repetition(repetition) = child.kind() {
-            if repetition.min >= 1 && repetition.max != Some(1) {
-                if let TextReq::Exact(literals) = text_req(&repetition.sub) {
-                    extend_run(&mut run, &literals, &mut candidates);
-                    candidates.push(std::mem::replace(&mut run, literals));
-                    exact = false;
-                    continue;
-                }
-            }
-        }
-        match text_req(child) {
-            TextReq::Exact(literals) => {
-                if !extend_run(&mut run, &literals, &mut candidates) {
-                    exact = false;
-                }
-            }
-            TextReq::Contains(literals) => {
-                candidates.push(std::mem::replace(&mut run, vec![String::new()]));
-                candidates.push(literals);
-                exact = false;
-            }
-            TextReq::Unknown => {
-                candidates.push(std::mem::replace(&mut run, vec![String::new()]));
-                exact = false;
-            }
-        }
-    }
-    if exact {
-        return TextReq::Exact(run);
-    }
-    candidates.push(run);
-    candidates
-        .into_iter()
-        .filter(|literals| {
-            !literals.is_empty() && literals.iter().all(|literal| !literal.is_empty())
-        })
-        .max_by_key(|literals| {
-            let shortest = literals
-                .iter()
-                .map(|literal| literal.chars().count())
-                .min()
-                .unwrap_or(0);
-            (shortest, std::cmp::Reverse(literals.len()))
-        })
-        .map_or(TextReq::Unknown, TextReq::Contains)
-}
-
-/// Extend a run by one exact node. If combinations or literal length exceed the limit, save the
-/// current run as a candidate, start a new run from this node, and return false because exact
-/// concatenation was broken.
-fn extend_run(
-    run: &mut Vec<String>,
-    literals: &[String],
-    candidates: &mut Vec<Vec<String>>,
-) -> bool {
-    let too_many = run.len().saturating_mul(literals.len()) > MAX_REQUIRED_LITERALS;
-    let too_long = run
-        .iter()
-        .map(|literal| literal.chars().count())
-        .max()
-        .unwrap_or(0)
-        + literals
+        SearchEncoding::Gbk => buffer[..target]
             .iter()
-            .map(|literal| literal.chars().count())
-            .max()
-            .unwrap_or(0)
-        > MAX_REQUIRED_LITERAL_CHARS;
-    if too_many || too_long {
-        candidates.push(std::mem::replace(run, literals.to_vec()));
-        return false;
+            .rposition(|&byte| gbk_starts_character(byte))
+            .map_or(0, |position| position + 1)
+            .min(target),
+        SearchEncoding::Ascii | SearchEncoding::Utf8 | SearchEncoding::Raw => target,
     }
-    let mut product = Vec::with_capacity(run.len() * literals.len());
-    for prefix in run.iter() {
-        for literal in literals {
-            let joined = format!("{prefix}{literal}");
-            if !product.contains(&joined) {
-                product.push(joined);
+}
+
+/// Whether this byte is a GBK character of its own that no other character
+/// continues through, whatever came before it.
+fn gbk_starts_character(byte: u8) -> bool {
+    matches!(byte, 0x00..=0x2F | 0x3A..=0x3F)
+}
+
+/// A window decoded for one text encoding, with marks that map text offsets
+/// to source offsets.
+#[derive(Debug, Default)]
+struct TextWindow {
+    encoding: Option<SearchEncoding>,
+    text: String,
+    /// `(text offset, source offset)` of every [`MARK_EVERY`]th character,
+    /// from the first character to the end of the decoded text.
+    marks: Vec<(usize, usize)>,
+}
+
+impl TextWindow {
+    /// Decode `buffer[start..]` as `encoding`.
+    fn decode(&mut self, encoding: SearchEncoding, buffer: &[u8], start: usize) {
+        self.encoding = Some(encoding);
+        self.text.clear();
+        self.marks.clear();
+        let source = &buffer[start.min(buffer.len())..];
+        match encoding {
+            SearchEncoding::Utf16Le | SearchEncoding::Utf16Be => {
+                let little_endian = encoding == SearchEncoding::Utf16Le;
+                let units = source.as_chunks::<2>().0.iter().map(|pair| {
+                    if little_endian {
+                        u16::from_le_bytes(*pair)
+                    } else {
+                        u16::from_be_bytes(*pair)
+                    }
+                });
+                let mut offset = start;
+                for (count, decoded) in char::decode_utf16(units).enumerate() {
+                    if count % MARK_EVERY == 0 {
+                        self.marks.push((self.text.len(), offset));
+                    }
+                    let ch = decoded.unwrap_or('\u{FFFD}');
+                    offset += ch.len_utf16() * 2;
+                    self.text.push(ch);
+                }
+                self.marks.push((self.text.len(), offset));
+            }
+            SearchEncoding::Gbk => {
+                let mut decoder = encoding_rs::GBK.new_decoder_without_bom_handling();
+                let capacity = decoder
+                    .max_utf8_buffer_length(source.len())
+                    .unwrap_or(source.len() * 3);
+                self.text.reserve(capacity);
+                let mut read = 0;
+                loop {
+                    let (result, consumed, _) =
+                        decoder.decode_to_string(&source[read..], &mut self.text, true);
+                    read += consumed;
+                    match result {
+                        encoding_rs::CoderResult::InputEmpty => break,
+                        encoding_rs::CoderResult::OutputFull => {
+                            self.text.reserve(source.len() - read + 16);
+                        }
+                    }
+                }
+                let mut offset = start;
+                let mut units = GbkUnits::new(source);
+                for (count, (position, _)) in self.text.char_indices().enumerate() {
+                    if count % MARK_EVERY == 0 {
+                        self.marks.push((position, offset));
+                    }
+                    offset += units.next().unwrap_or(1);
+                }
+                self.marks.push((self.text.len(), offset.min(buffer.len())));
+            }
+            SearchEncoding::Ascii | SearchEncoding::Utf8 | SearchEncoding::Raw => {
+                self.marks.push((0, start));
             }
         }
     }
-    *run = product;
-    true
-}
 
-/// Take the union when every branch of an alternation is characterized. The union is exact if every
-/// branch is exact.
-fn alternation_req(children: &[Hir]) -> TextReq {
-    let mut union: Vec<String> = Vec::new();
-    let mut exact = true;
-    for child in children {
-        let literals = match text_req(child) {
-            TextReq::Exact(literals) => literals,
-            TextReq::Contains(literals) => {
-                exact = false;
-                literals
-            }
-            TextReq::Unknown => return TextReq::Unknown,
+    /// The source offset of the character at text offset `position` (the
+    /// end of the decoded source at the end of the text).
+    fn source_at(&self, buffer: &[u8], position: usize) -> usize {
+        let mark = self.marks.partition_point(|&(text, _)| text <= position);
+        let Some(&(mut text, mut source)) = self.marks.get(mark.saturating_sub(1)) else {
+            return 0;
         };
-        for literal in literals {
-            if !union.contains(&literal) {
-                union.push(literal);
-            }
+        let mut walk = self.walker(buffer, text, source);
+        while text < position {
+            let Some((width, next_text)) = walk.next() else {
+                break;
+            };
+            source += width;
+            text = next_text;
         }
-        if union.len() > MAX_REQUIRED_LITERALS {
-            return TextReq::Unknown;
-        }
+        source
     }
-    if exact {
-        TextReq::Exact(union)
-    } else {
-        TextReq::Contains(union)
-    }
-}
 
-/// Map sorted, non-overlapping `regex::Match` ranges from decoded UTF-8 byte offsets back to source
-/// byte offsets. Make one pass through the decoded characters and call `char_bytes` once per
-/// character in order to accumulate source byte widths.
-fn map_char_spans(
-    decoded: &str,
-    spans: &[(usize, usize)],
-    mut char_bytes: impl FnMut(char) -> usize,
-    mut emit: impl FnMut(usize, usize),
-) {
-    let mut next_span = 0usize;
-    // Current open range's source start and match index. Non-overlapping ranges ensure that at most
-    // one is open.
-    let mut open: Option<(usize, usize)> = None;
-    let mut byte_index = 0usize;
-    for (decoded_pos, ch) in decoded.char_indices() {
-        while next_span < spans.len() && spans[next_span].0 == decoded_pos {
-            open = Some((byte_index, next_span));
-            next_span += 1;
+    /// The text offset of the first character that starts at or after source
+    /// offset `offset` (the end of the text past the decoded source).
+    fn text_at(&self, buffer: &[u8], offset: usize) -> usize {
+        let mark = self.marks.partition_point(|&(_, source)| source <= offset);
+        let Some(&(mut text, mut source)) = self.marks.get(mark.saturating_sub(1)) else {
+            return 0;
+        };
+        let mut walk = self.walker(buffer, text, source);
+        while source < offset {
+            let Some((width, next_text)) = walk.next() else {
+                return self.text.len();
+            };
+            source += width;
+            text = next_text;
         }
-        byte_index += char_bytes(ch);
-        if let Some((start, span_index)) = open {
-            if spans[span_index].1 == decoded_pos + ch.len_utf8() {
-                emit(start, byte_index - start);
-                open = None;
-            }
-        }
+        text
+    }
+
+    /// Characters from a mark on: each one's source width and the text
+    /// offset after it.
+    fn walker<'w>(
+        &'w self,
+        buffer: &'w [u8],
+        text: usize,
+        source: usize,
+    ) -> impl Iterator<Item = (usize, usize)> + 'w {
+        let mut gbk = (self.encoding == Some(SearchEncoding::Gbk))
+            .then(|| GbkUnits::new(buffer.get(source..).unwrap_or_default()));
+        self.text
+            .get(text..)
+            .unwrap_or_default()
+            .char_indices()
+            .map(move |(position, ch)| {
+                let width = match gbk.as_mut() {
+                    Some(units) => units.next().unwrap_or(1),
+                    None => ch.len_utf16() * 2,
+                };
+                (width, text + position + ch.len_utf8())
+            })
     }
 }
 

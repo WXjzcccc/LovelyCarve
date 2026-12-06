@@ -131,8 +131,8 @@ Each entry is a command's synopsis and its description. Positional arguments com
 - `find <通配符> [--under <路径>] [--type <file|dir|symlink>] [--deleted] [--no-deleted] [--min-size <大小>] [--max-size <大小>] [--limit <limit>] [--offset <offset>]`
   按文件名查找（卷索引）
   (exit 2 when set: unindexed, unreadableDirCount, unreadableDirs.path)
-- `grep <模式> [路径] [-i|--ignore-case] [-E|--regex] [--encoding <编码>…] [--no-deleted] [--limit <limit>]`
-  在文件内容中搜索关键词或正则
+- `grep <模式> [路径] [-i|--ignore-case] [-E|--regex] [-X|--hex] [--encoding <编码>…] [--no-deleted] [--limit <limit>]`
+  在文件内容中搜索关键词、正则或十六进制字节
   (exit 2 when set: summary.readErrors, summary.truncated, unindexed, unreadableDirs.path)
 - `journal <路径> [--limit <limit>] [--cursor <游标>]`
   文件系统日志：NTFS USN 与 ext4 jbd2

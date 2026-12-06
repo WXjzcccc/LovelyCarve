@@ -8,7 +8,7 @@ vi.mock('../../../lib/ipc/search', () => ({ globalSearchHistoryList: calls.histo
 vi.mock('../../../lib/ipc/taskRuntime', () => ({ taskCancel: calls.cancel }));
 vi.mock('../../../composables/useConfirm', () => ({ confirm: calls.confirm }));
 vi.mock('../../../composables/useToast', () => ({ notifyError: calls.error, notifyInfo: calls.info }));
-const task = (id = 'search'): GlobalSearchHistoryEntry => ({ search_id: id, image_id: 'a', keywords: ['key'], regexes: [], codepages: ['UTF-8'], match_case: false, search_deleted: false, search_empty_space: false, calc_hash: false, scope_json: '{}', status: 'running', error: null, started_ms: 1, finished_ms: null, files_total: 10, files_scanned: 0, matched_file_count: 0, total_matches: 0, record_count: 0, read_errors: 0, truncated: false });
+const task = (id = 'search'): GlobalSearchHistoryEntry => ({ search_id: id, image_id: 'a', keywords: ['key'], regexes: [], codepages: ['UTF-8'], match_case: false, search_deleted: false, search_empty_space: false, calc_hash: false, scope_json: '{}', status: 'running', error: null, started_ms: 1, finished_ms: null, files_total: 10, files_scanned: 0, matched_file_count: 0, total_matches: 0, record_count: 0, read_errors: 0, truncated: false, patterns: [] });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 let scope: EffectScope; const image = ref('a');
 function setup() { scope = effectScope(); return scope.run(() => useSearchHistory({ imageId: () => image.value }))!; }

@@ -59,6 +59,7 @@ export function buildSearchOptions(dialog: SearchDraft): GlobalSearchOptions {
         )
       : [];
   return {
+    patterns: [],
     keys,
     regexes,
     codepages: [...dialog.codepages],

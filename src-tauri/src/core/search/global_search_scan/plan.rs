@@ -13,8 +13,9 @@
 //!   of the segment count.
 //! - **Zero ranges get no segments.** When the filesystem reports the data
 //!   ranges of a large source (sparse runs and the uninitialized tail on
-//!   NTFS, holes on ext), a keyword-only search plans segments over the data
-//!   ranges alone ([`hole_guard`]): zero bytes hold no hit. Every NTFS volume
+//!   NTFS, holes on ext), a search whose hits are bounded and never all zero
+//!   plans segments over the data ranges alone ([`hole_guard`]): zero bytes
+//!   hold no hit. Every NTFS volume
 //!   carries `$BadClus:$Bad`, a stream as long as the volume and almost
 //!   entirely sparse; without this the scan reads and matches a volume's
 //!   worth of zeroes.
@@ -93,14 +94,16 @@ impl PlanChunk {
 
 /// When the zero ranges of a large source (sparse runs, holes, an unwritten
 /// tail) need no scanning, the number of bytes to scan in front of each data
-/// range; otherwise `None`. Only a keyword-only search qualifies: the encoded
-/// bytes of a keyword always include a non-zero byte, so a zero range holds no
-/// hit, and a hit that starts inside one touches the data right after it, no
-/// more than the longest pattern before the data. A regex has no such bound
-/// (`\x00+abc`), so zero ranges are scanned whenever there is one.
+/// range; otherwise `None`. A search qualifies when its hits are bounded and
+/// none of them is all zero bytes: a zero range then holds no hit, and a hit
+/// that starts inside one touches the data right after it, no more than the
+/// longest hit before the data. The encoded bytes of a keyword always include
+/// a non-zero byte; a regex qualifies when its longest match is bounded and an
+/// all-zero window of that length gives no hit (not `\x00+abc`).
 pub(crate) fn hole_guard(matchers: &MatcherSet) -> Option<u64> {
-    let longest = matchers.max_pattern_len();
-    (!matchers.has_regexes() && matchers.zero_windows_never_match(longest))
+    let longest = matchers.max_match_len()?;
+    matchers
+        .zero_windows_never_match(longest)
         .then_some(longest as u64)
 }
 

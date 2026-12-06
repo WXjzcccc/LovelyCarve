@@ -90,6 +90,7 @@ fn application_builder() -> tauri::Builder<tauri::Wry> {
             commands::filesystem::filesystem_flat::fs_flat_page,
             commands::filesystem::filesystem_flat::fs_flat_ext_counts,
             commands::search::global_search::global_search_start,
+            commands::search::global_search::global_search_check,
             commands::search::global_search::global_search_hits_page,
             commands::search::global_search::global_search_history_list,
             commands::search::global_search::global_search_history_delete,

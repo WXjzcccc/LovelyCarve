@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::search::keyword::keyword_search::MatcherSet;
+use crate::core::search::keyword::keyword_search::{MatchScratch, MatcherSet};
 
 /// Independent byte-by-byte matcher, using the original encoding priority and deduplicating by
 /// range.
@@ -75,6 +75,16 @@ fn combined_encodings_match_bytewise_oracle_for_all_subsets() {
             .enumerate()
             .filter(|(index, _)| mask & (1 << index) != 0)
             .map(|(_, encoding)| encoding)
+            .collect();
+        // A search refuses a keyword no selected encoding can express.
+        let keywords: Vec<String> = keywords
+            .iter()
+            .filter(|keyword| {
+                encodings
+                    .iter()
+                    .any(|encoding| encoding.encode_exact(keyword).is_some())
+            })
+            .cloned()
             .collect();
         for case_sensitive in [false, true] {
             let matcher = MatcherSet::build_plan(&keywords, &[], case_sensitive, &encodings)

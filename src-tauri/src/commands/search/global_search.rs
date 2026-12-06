@@ -11,7 +11,6 @@
 
 use crate::core::common::ids::ImageId;
 use crate::core::filesystem::evidence_session::EvidenceSession;
-use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,6 +26,9 @@ use crate::core::search::global_search::{
 };
 use crate::core::search::global_search_store::{
     self, GlobalSearchDistinct, GlobalSearchMeta, GlobalSearchPage, GlobalSearchPageQuery,
+};
+use crate::core::search::keyword::keyword_pattern::{
+    self, PatternCheck, PatternKind, SearchPattern,
 };
 use crate::core::search::keyword::keyword_search::MatcherSet;
 use crate::state::{AppState, GlobalSearchRunState, RunRegistration};
@@ -65,21 +67,48 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Deduplicate keywords and regexes in first-seen order. Drop entries that are blank after
-/// trimming.
-fn normalize_patterns(raw: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for item in raw {
-        let trimmed = item.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if seen.insert(trimmed.to_string()) {
-            out.push(trimmed.to_string());
-        }
-    }
-    out
+/// The texts of the patterns of one kind.
+fn texts_of(patterns: &[SearchPattern], kind: PatternKind) -> Vec<String> {
+    patterns
+        .iter()
+        .filter(|pattern| pattern.kind == kind)
+        .map(|pattern| pattern.text.clone())
+        .collect()
+}
+
+/// Check every pattern of a search before it starts, in the order given (`patterns`, then
+/// `keys` as text, then `regexes`): its normalized text, the encodings it is searched in, what
+/// is wrong with it (a code the frontend words, its place, and an English message) and a
+/// suggestion of another kind. `global_search_start` refuses the patterns this marks invalid.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn global_search_check(
+    options: GlobalSearchOptions,
+) -> Result<Vec<PatternCheck>, AppError> {
+    let encodings = global_search::resolve_encodings(&options.codepages)
+        .map_err(|err| AppError::invalid_input(err.to_string()))?;
+    let patterns: Vec<SearchPattern> = options
+        .patterns
+        .iter()
+        .cloned()
+        .chain(
+            options
+                .keys
+                .iter()
+                .map(|text| SearchPattern::new(PatternKind::Text, text.as_str())),
+        )
+        .chain(
+            options
+                .regexes
+                .iter()
+                .map(|text| SearchPattern::new(PatternKind::Regex, text.as_str())),
+        )
+        .collect();
+    let match_case = options.match_case;
+    tokio::task::spawn_blocking(move || {
+        keyword_pattern::check_patterns(&patterns, match_case, &encodings)
+    })
+    .await
+    .map_err(|err| AppError::task_panicked("global_search_check", err))
 }
 
 /// Start global search and return its summary after scanning, including partial results with
@@ -92,18 +121,18 @@ pub async fn global_search_start(
     search_id: String,
     options: GlobalSearchOptions,
 ) -> Result<GlobalSearchSummary, AppError> {
-    let keywords = normalize_patterns(&options.keys);
-    let regexes = normalize_patterns(&options.regexes);
-    if keywords.is_empty() && regexes.is_empty() {
-        return Err(AppError::invalid_input("至少需要一个关键词或正则"));
+    let patterns =
+        keyword_pattern::normalize_patterns(&options.patterns, &options.keys, &options.regexes);
+    if patterns.is_empty() {
+        return Err(AppError::invalid_input("至少需要一个搜索模式"));
     }
     let encodings = global_search::resolve_encodings(&options.codepages)
         .map_err(|err| AppError::invalid_input(err.to_string()))?;
-    let mut patterns = keywords.clone();
-    patterns.extend(regexes.iter().cloned());
-    let keyword_count = keywords.len();
-    let matchers = MatcherSet::build_plan(&keywords, &regexes, options.match_case, &encodings)
-        .map_err(AppError::invalid_input)?;
+    let matchers = MatcherSet::build_patterns(&patterns, options.match_case, &encodings).map_err(
+        |issues| AppError::invalid_input(keyword_pattern::issue_summary(&patterns, &issues)),
+    )?;
+    let keywords = texts_of(&patterns, PatternKind::Text);
+    let regexes = texts_of(&patterns, PatternKind::Regex);
 
     // Register the cancellation token before the first await so an early cancellation cannot miss
     // it.
@@ -112,12 +141,18 @@ pub async fn global_search_start(
         TaskKind::GlobalSearch,
         Some(image_id.clone()),
     );
-    task.update(|view| view.subject = patterns.clone());
+    task.update(|view| {
+        view.subject = patterns
+            .iter()
+            .map(|pattern| pattern.display().to_string())
+            .collect();
+    });
     let resource_permit = state.tasks.acquire_resources(&task).await?;
     let token = task.token();
     let started = Instant::now();
     tracing::info!(
-        "global_search_start begin image={image_id} search={search_id} keys={} regexes={} codepages={} scope_parts={} tags={} nodes={}",
+        "global_search_start begin image={image_id} search={search_id} patterns={} keys={} regexes={} codepages={} scope_parts={} tags={} nodes={}",
+        patterns.len(),
         keywords.len(),
         regexes.len(),
         encodings.len(),
@@ -150,7 +185,7 @@ pub async fn global_search_start(
         search_deleted: options.search_deleted,
         search_empty_space: options.search_empty_space,
         calc_hash: options.calc_hash,
-        scope_json: serde_json::to_string(&serialize_scope(&options))
+        scope_json: serde_json::to_string(&serialize_scope(&options, &patterns))
             .map_err(|err| AppError::internal(format!("序列化搜索范围失败：{err}")))?,
         status: "running".to_string(),
         error: None,
@@ -164,6 +199,7 @@ pub async fn global_search_start(
         read_errors: 0,
         truncated: false,
         unindexed: Vec::new(),
+        patterns: patterns.clone(),
     };
     // Register the search as live before writing the running row. The task list reads rows before
     // the live set, so a newly started search cannot be mistaken for an orphan.
@@ -246,7 +282,6 @@ pub async fn global_search_start(
             search_id: &scan_search_id,
             options: &options,
             patterns: &patterns,
-            keyword_count,
             matchers: &matchers,
             cancel_flag: &token,
             on_progress: &on_progress,
@@ -337,12 +372,14 @@ pub async fn global_search_start(
     Ok(summary)
 }
 
-/// Serialize the scope for display: partition, tag, or tree node.
-fn serialize_scope(options: &GlobalSearchOptions) -> serde_json::Value {
+/// Serialize the scope for display (partition, tag, or tree node) and, under `query`, what the
+/// search record keeps beyond its columns: the patterns as the search ran them.
+fn serialize_scope(options: &GlobalSearchOptions, patterns: &[SearchPattern]) -> serde_json::Value {
     serde_json::json!({
         "partitions": options.scope.partitions,
         "tags": options.scope.tags,
         "treeNodes": options.scope.tree_nodes,
+        "query": { "patterns": patterns },
     })
 }
 
@@ -413,7 +450,11 @@ pub async fn global_search_hash(
         }
     };
     task.update(|view| {
-        view.subject = meta.keywords.iter().chain(&meta.regexes).cloned().collect();
+        view.subject = meta
+            .patterns
+            .iter()
+            .map(|pattern| pattern.display().to_string())
+            .collect();
     });
     let resource_permit = state.tasks.acquire_resources(&task).await?;
     let tasks = state.tasks.clone();
@@ -583,7 +624,7 @@ pub async fn global_search_export(
                 format!("{:X}h", hit.file_offset),
                 format!("0x{:X}", hit.match_len),
                 hit.encoding.clone(),
-                if hit.pattern_kind == "regex" { "正则".to_string() } else { "关键词".to_string() },
+                pattern_kind_label(&hit.pattern_kind).to_string(),
                 hit.pattern.clone(),
                 hit.file_name.clone(),
                 hit.file_path.clone(),
@@ -617,6 +658,14 @@ pub async fn global_search_export(
     })
     .await
     .map_err(|err| AppError::task_panicked("global_search_export", err))?
+}
+
+fn pattern_kind_label(pattern_kind: &str) -> &'static str {
+    match pattern_kind {
+        "regex" => "正则",
+        "hex" => "十六进制",
+        _ => "关键词",
+    }
 }
 
 fn source_kind_label(source_kind: &str) -> &'static str {

@@ -4,7 +4,7 @@ import { buildSearchOptions, createSearchDraft, searchConfigurationError } from 
 describe('search draft serialization', () => {
   it('keeps default limits and encodings and creates independent mutable draft arrays', () => {
     const draft = createSearchDraft(); draft.keysText = 'key'; draft.regexesText = 'pass\\w+';
-    expect(buildSearchOptions(draft)).toEqual({ keys: ['key'], regexes: ['pass\\w+'], codepages: ['UTF-8', 'GBK', 'UTF-16LE', 'UTF-16BE'], match_case: false, search_deleted: true, search_empty_space: false, calc_hash: false, scope: { partitions: [], tags: [], tree_nodes: [] }, per_file_cap: 100, stop_after_first: false, global_cap: 200000 });
+    expect(buildSearchOptions(draft)).toEqual({ patterns: [], keys: ['key'], regexes: ['pass\\w+'], codepages: ['UTF-8', 'GBK', 'UTF-16LE', 'UTF-16BE'], match_case: false, search_deleted: true, search_empty_space: false, calc_hash: false, scope: { partitions: [], tags: [], tree_nodes: [] }, per_file_cap: 100, stop_after_first: false, global_cap: 200000 });
     draft.codepages.pop(); expect(createSearchDraft().codepages).toHaveLength(4);
   });
   it('serializes only the selected scope and takes array snapshots', () => {

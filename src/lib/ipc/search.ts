@@ -28,8 +28,21 @@ export interface GlobalSearchScope {
   tree_nodes: string[];
 }
 
+/** What a pattern is: text in every selected encoding, a regular expression, or hex bytes. */
+export type SearchPatternKind = 'text' | 'regex' | 'hex';
+
+/** One pattern of a search, corresponding to the backend's `SearchPattern`. */
+export interface SearchPattern {
+  kind: SearchPatternKind;
+  text: string;
+  /** The preset the pattern came from. */
+  label?: string;
+}
+
 /** Parameters for one global search, corresponding to the backend's `GlobalSearchOptions`. */
 export interface GlobalSearchOptions {
+  /** The patterns in order. `keys` and `regexes` are merged after them. */
+  patterns: SearchPattern[];
   keys: string[];
   regexes: string[];
   codepages: SearchCodePage[];
@@ -49,6 +62,8 @@ export interface GlobalSearchSummary {
   status: string;
   keyword_list: string[];
   regex_list: string[];
+  /** Every pattern of the search, in order. */
+  patterns: SearchPattern[];
   codepages: string[];
   matched_file_count: number;
   total_matches: number;
@@ -81,7 +96,7 @@ export interface GlobalSearchHit {
   match_len: number;
   encoding: string;
   pattern: string;
-  /** 'keyword' | 'regex'。 */
+  /** 'keyword' | 'regex' | 'hex'。 */
   pattern_kind: string;
   match_count: number;
   context_preview: string;
@@ -118,6 +133,36 @@ export interface GlobalSearchHistoryEntry {
   truncated: boolean;
   /** The volumes in scope that had no complete index. */
   unindexed?: VolumeKey[];
+  /** Every pattern of the search, in order (for an earlier search, its keywords and regexes). */
+  patterns: SearchPattern[];
+}
+
+/**
+ * What is wrong with a pattern. `code` names the problem for the interface to word; `message`
+ * says it in English. Offsets count characters of the pattern as given.
+ */
+export interface SearchPatternIssue {
+  code: string;
+  message: string;
+  start?: number;
+  end?: number;
+  /** The 1-based byte of a hex pattern the problem is in. */
+  ordinal?: number;
+  /** The characters in error. */
+  token?: string;
+}
+
+/** The check of one pattern, corresponding to the backend's `PatternCheck`. */
+export interface SearchPatternCheck {
+  kind: SearchPatternKind;
+  text: string;
+  normalized: string;
+  valid: boolean;
+  issue?: SearchPatternIssue;
+  /** Encodings the pattern is searched in; empty for raw bytes. */
+  encodings: SearchCodePage[];
+  /** Another kind the pattern is probably meant as. */
+  suggestion?: SearchPatternKind;
 }
 
 /**
@@ -177,6 +222,15 @@ export function globalSearchStart(args: {
   options: GlobalSearchOptions;
 }): Promise<GlobalSearchSummary> {
   return invokeCmd<GlobalSearchSummary>('global_search_start', args);
+}
+
+/**
+ * Check the patterns of a search before it starts, one result per pattern in the order given
+ * (`patterns`, then `keys`, then `regexes`). `globalSearchStart` refuses what this marks
+ * invalid.
+ */
+export function globalSearchCheck(args: { options: GlobalSearchOptions }): Promise<SearchPatternCheck[]> {
+  return invokeCmd<SearchPatternCheck[]>('global_search_check', args);
 }
 
 /**

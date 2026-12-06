@@ -156,8 +156,8 @@ pub enum Command {
     /// Find files by name in the volume index.
     #[command(about = "按文件名查找（卷索引）")]
     Find(find::FindArgs),
-    /// Search file contents for keywords or regular expressions.
-    #[command(about = "在文件内容中搜索关键词或正则")]
+    /// Search file contents for keywords, regular expressions or hex bytes.
+    #[command(about = "在文件内容中搜索关键词、正则或十六进制字节")]
     Grep(find::GrepArgs),
     /// Read filesystem journals: NTFS USN and ext4 jbd2.
     #[command(about = "文件系统日志：NTFS USN 与 ext4 jbd2")]

@@ -22,6 +22,7 @@ const runningTask: GlobalSearchHistoryEntry = {
   match_case: false, search_deleted: false, search_empty_space: false, calc_hash: false, scope_json: '{}',
   status: 'running', error: null, started_ms: 1, finished_ms: null, files_total: 10, files_scanned: 0,
   matched_file_count: 0, total_matches: 0, record_count: 0, read_errors: 0, truncated: false,
+  patterns: [],
 };
 let app: App | null;
 let warnings: ReturnType<typeof vi.spyOn>;

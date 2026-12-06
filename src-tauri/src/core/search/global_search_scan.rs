@@ -42,6 +42,7 @@ use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::FsSession;
 use crate::core::search::global_search::GlobalSearchOptions;
 use crate::core::search::global_search_store::GlobalSearchHit;
+use crate::core::search::keyword::keyword_pattern::SearchPattern;
 use crate::core::search::keyword::keyword_search::MatcherSet;
 
 pub(crate) use plan::{hole_guard, plan_chunk, CloseOnDrop, PlanChunk, WorkQueue};
@@ -125,9 +126,8 @@ pub(crate) struct ScanPool<'a> {
     pub queue: &'a WorkQueue,
     pub matchers: &'a MatcherSet,
     pub options: &'a GlobalSearchOptions,
-    /// Keywords first, then regexes, numbered as in the `MatcherSet`.
-    pub patterns: &'a [String],
-    pub keyword_count: usize,
+    /// The normalized patterns, numbered as in the `MatcherSet`.
+    pub patterns: &'a [SearchPattern],
     pub cancel_flag: &'a CancellationToken,
     /// Set when the global cap is reached or a worker could not start:
     /// workers claim no further items.
