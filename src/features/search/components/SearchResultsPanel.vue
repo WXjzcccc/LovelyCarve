@@ -1,5 +1,5 @@
 <template>
-  <section class="global-search-panel search-page" :aria-label="tr('全局搜索')">
+  <section class="global-search-panel search-page" :aria-label="tr('全局搜索')" @keydown="onPageKeydown">
     <!-- The query stays at the top of the page: change one thing and search again. -->
     <SearchQueryBar
       ref="queryBar"
@@ -28,50 +28,35 @@
       <div class="result-pane">
         <div v-if="historyError && selectedTask" class="ui-alert danger result-read-error" role="alert"><CircleAlert :size="14" /><span>{{ tr("读取搜索记录失败：{0}", { 0: historyError }) }}</span><button class="ui-btn sm" :disabled="loadingTasks" @click="history.refreshTasks()">{{ tr("重试") }}</button></div>
         <template v-if="selectedTask">
-          <form class="ui-toolbar result-toolbar result-filters" @submit.prevent="applyFilters">
-            <button
-              class="ui-btn ghost icon history-switch"
-              type="button"
-              :aria-pressed="historyVisible"
-              :title="historyVisible ? tr('收起搜索记录') : tr('展开搜索记录')"
-              :aria-label="tr('搜索记录')"
-              @click="historyVisible = !historyVisible"
-            ><PanelLeft :size="15" /></button>
-            <label class="ui-search filter-input" :class="{ applied: filterKeyword }">
-              <Filter :size="14" />
-              <input
-                v-model="filterKeywordDraft"
-                type="text"
-                :placeholder="tr('在结果中筛选内容、文件名或路径，回车应用')"
-                :aria-label="tr('筛选搜索结果')"
-                :disabled="selectedRunning || loadingHits"
-                @keydown.enter.prevent="applyFilters"
-              />
-              <button v-if="filterKeyword || filterKeywordDraft" class="ui-icon-btn sm" type="button" :title="tr('清除筛选')" :aria-label="tr('清除筛选')" :disabled="selectedRunning || loadingHits" @click="clearResultFilter"><X :size="13" /></button>
-            </label>
-            <UiSelect
-              v-model="distinctMode"
-              class="distinct-select"
-              :class="{ applied: distinctMode !== 'none' }"
-              :options="distinctOptions"
-              :disabled="selectedRunning || loadingHits"
-              :title="tr('去重显示（不影响已存结果）')"
-              :aria-label="tr('结果去重方式')"
-              @change="changeDistinct"
-            />
-            <div class="ui-toolbar-actions">
-              <button
-                class="ui-btn"
-                type="button"
-                :disabled="exporting || hits.length === 0"
-                @click="exportResults"
-              >
-                <Loader2 v-if="exporting" :size="13" class="spin" />
-                <Download v-else :size="13" />
-                <span>{{ tr("导出") }}</span>
-              </button>
-            </div>
-          </form>
+          <SearchFacetBar
+            ref="facetBar"
+            v-model:keyword="filterKeywordDraft"
+            :patterns="selectedTask.patterns"
+            :facets="facets.facets.value"
+            :recorded-hits="selectedTask.record_count"
+            :pattern-filter="patternFilter"
+            :file-filter="fileFilter"
+            :source-kind-filter="sourceKindFilter"
+            :encoding-filter="encodingFilter"
+            :volume-filter="volumeFilter"
+            :view="view"
+            :merge-same="mergeSame"
+            :keyword-applied="filterKeyword"
+            :disabled="selectedRunning || loadingHits"
+            :exporting="exporting"
+            :can-export="hits.length > 0"
+            :history-visible="historyVisible"
+            :volume-label="volumes.labelOf"
+            @toggle-history="historyVisible = !historyVisible"
+            @show-patterns="query.showPatterns"
+            @clear-file="query.clearFile"
+            @facet="query.setFacetFilter"
+            @view="query.setView"
+            @merge="changeMerge"
+            @apply-keyword="applyFilters"
+            @clear-keyword="clearResultFilter"
+            @export="exportResults"
+          />
 
           <!--
             Status strips and the table fill the page; the selected hit's details open below the
@@ -83,19 +68,19 @@
                 <CircleAlert :size="14" /><span>{{ tr("读取搜索结果失败：{0}", { 0: hitsError }) }}</span>
                 <button class="ui-btn sm" @click="retryHits">{{ tr("重试") }}</button>
               </div>
-              <SearchTaskFeedback :selected-task="selectedTask" :selected-running="selectedRunning" :progress-percent="progressPercent"
-                :files-done-label="filesDoneLabel" :files-total-label="filesTotalLabel" :total-matches-label="totalMatchesLabel"
-                :hash-run="hashRun" :hash-outcome="distinctMode === 'md5' ? hashOutcome : null" @cancel-hash="cancelHash" />
+              <SearchTaskFeedback :selected-task="selectedTask" :hash-run="hashRun" :hash-outcome="mergeSame ? hashOutcome : null" @cancel-hash="cancelHash" />
               <SearchHitTable ref="hitTable" :hits="hits" :hits-total="hitsTotal" :loading-hits="loadingHits" :selected-running="selectedRunning"
-                :filter-keyword="filterKeyword" :read-error="hitsError" :selected-hit-seq="selectedHitSeq" :locating="locating" :context-key="`${imageId}:${selectedSearchId}`"
-                @select="selectedHitSeq = $event" @open="openHit" @copy-link="copyHitLink" @load-through="ensureHitsThrough" @clear-filter="clearResultFilter"
-                @focus-query="queryBar?.focusInput()" />
+                :narrowed="narrowed" :read-error="hitsError" :selected-hit-seq="selectedHitSeq" :locating="locating" :context-key="`${imageId}:${selectedSearchId}`"
+                :view="view" :patterns="selectedTask.patterns" :sort="sort" :sortable="!selectedRunning && !loadingHits"
+                @select="selectedHitSeq = $event" @open="openHit" @copy-link="copyHitLink" @load-through="ensureHitsThrough" @clear-filter="clearAllFilters"
+                @focus-query="queryBar?.focusInput()" @sort="query.toggleSort" @show-file="query.showFile" @only-pattern="onlyPattern"
+                @search-text="searchText" />
             </div>
-            <UiTransition kind="collapse" @after-enter="hitTable?.revealSelected()"><SearchHitDetail v-if="selectedHit" :hit="selectedHit" :locating="locating" @open="openHit" @close="selectedHitSeq = null" /></UiTransition>
+            <UiTransition kind="collapse" @after-enter="hitTable?.revealSelected()"><SearchHitDetail v-if="selectedHit" :hit="selectedHit" :patterns="selectedTask.patterns" :locating="locating" @open="openHit" @close="selectedHitSeq = null" /></UiTransition>
           </div>
           <SearchResultsFooter :selected-task="selectedTask" :selected-patterns="selectedPatterns" :search-status-tone="searchStatusTone"
-            :scanned-label="scannedLabel" :matched-file-count-label="matchedFileCountLabel" :total-matches-label="totalMatchesLabel"
-            :loading-hits="loadingHits" :hits-total="hitsTotal" />
+            :scanned-label="scannedLabel" :files-total-label="filesTotalLabel" :matched-file-count-label="matchedFileCountLabel" :total-matches-label="totalMatchesLabel"
+            :bytes-label="bytesLabel" :running="selectedRunning" :loading-hits="loadingHits" :hits-total="hitsTotal" :volume-label="volumes.labelOf" />
         </template>
 
         <WorkspaceStartState v-else :icon="Search" :loading="loadingTasks"
@@ -113,11 +98,11 @@
 import { tr } from '../../../composables/useLocale';
 
 import { computed, ref, watch } from 'vue';
-import { CircleAlert, RefreshCw, PanelLeft, Filter, Download, Loader2, Search, X } from 'lucide-vue-next';
-import UiSelect from '../../../components/ui/UiSelect.vue';
+import { CircleAlert, RefreshCw, PanelLeft, Search } from 'lucide-vue-next';
 import UiTransition from '../../../components/ui/UiTransition.vue';
 import WorkspaceStartState from '../../../components/layout/WorkspaceStartState.vue';
 import SearchQueryBar from './SearchQueryBar.vue';
+import SearchFacetBar from './SearchFacetBar.vue';
 import SearchHistoryList from './SearchHistoryList.vue';
 import SearchHitTable from './SearchHitTable.vue';
 import SearchTaskFeedback from './SearchTaskFeedback.vue';
@@ -128,6 +113,7 @@ import { useSearchHistory } from '../composables/useSearchHistory';
 import { useSearchHits } from '../composables/useSearchHits';
 import { useSearchExecution } from '../composables/useSearchExecution';
 import { useSearchExport } from '../composables/useSearchExport';
+import { useSearchFacets } from '../composables/useSearchFacets';
 import { useSearchHashes } from '../composables/useSearchHashes';
 import { useSearchVolumes } from '../composables/useSearchVolumes';
 import { copyPending, copyText } from '../../../composables/clipboard';
@@ -140,33 +126,31 @@ const props = defineProps<{ imageId: ImageId; locating?: boolean }>();
 const emit = defineEmits<{ close: []; 'open-file': [target: FileLocationTarget] }>();
 const history = useSearchHistory({ imageId: () => props.imageId });
 const { historyVisible, tasks, loadingTasks, historyError, selectedSearchId, deletingTaskId, runningProgress,
-  selectedTask, selectedRunning, progressPercent, filesDoneLabel, filesTotalLabel, totalMatchesLabel,
-  scannedLabel, selectedPatterns, matchedFileCountLabel, searchStatusTone, cancelling,
+  selectedTask, selectedRunning, progressPercent, filesTotalLabel, totalMatchesLabel,
+  scannedLabel, selectedPatterns, matchedFileCountLabel, bytesLabel, searchStatusTone, cancelling,
   selectTask, deleteTask, cancelSelectedTask } = history;
 const query = useSearchHits({ imageId: () => props.imageId, searchId: () => selectedSearchId.value, running: () => selectedRunning.value });
 const { hits, hitsTotal, loadingHits, hitsError, retryHits, selectedHitSeq, selectedHit, filterKeywordDraft, filterKeyword,
-  distinctMode, clearResultFilter, applyFilters, ensureHitsThrough } = query;
-const distinctOptions = [
-  { value: 'none' as const, get label() { return tr("全部记录"); } },
-  { value: 'file' as const, get label() { return tr("按文件去重"); } },
-  { value: 'md5' as const, get label() { return tr("按哈希去重"); } },
-];
+  view, mergeSame, patternFilter, fileFilter, sourceKindFilter, encodingFilter, volumeFilter, sort, narrowed,
+  clearResultFilter, applyFilters, ensureHitsThrough } = query;
+const facets = useSearchFacets({ imageId: () => props.imageId, searchId: () => selectedSearchId.value, running: () => selectedRunning.value });
 const hitTable = ref<InstanceType<typeof SearchHitTable> | null>(null);
 const queryBar = ref<InstanceType<typeof SearchQueryBar> | null>(null);
-// Hash deduplication first fills in the MD5 of the hit files that have none (the file list keeps
-// them too), then reloads the page grouped by it.
+const facetBar = ref<InstanceType<typeof SearchFacetBar> | null>(null);
+// Joining files of the same content first fills in the MD5 of the hit files that have none (the
+// file list keeps them too), then reloads the page grouped by it.
 const hashes = useSearchHashes({
   finished: (searchId, summary) => {
-    if (searchId !== selectedSearchId.value || distinctMode.value !== 'md5') return;
+    if (searchId !== selectedSearchId.value || !mergeSame.value) return;
     if (summary && summary.reused + summary.hashed > 0) void query.loadHitsFirstPage(true);
   },
 });
 const hashRun = computed(() => (selectedSearchId.value ? hashes.runs.get(selectedSearchId.value) : undefined) ?? null);
 const hashOutcome = computed(() => (selectedSearchId.value ? hashes.outcomes.get(selectedSearchId.value) : undefined) ?? null);
-function changeDistinct() {
-  applyFilters();
+function changeMerge(merge: boolean) {
+  query.setMergeSame(merge);
   const searchId = selectedSearchId.value;
-  if (distinctMode.value === 'md5' && searchId && !selectedRunning.value) hashes.hash(props.imageId, searchId);
+  if (merge && searchId && !selectedRunning.value) hashes.hash(props.imageId, searchId);
 }
 function cancelHash() {
   const searchId = selectedSearchId.value;
@@ -175,7 +159,9 @@ function cancelHash() {
 const { startSearch } = useSearchExecution({
   imageId: () => props.imageId, selectedSearchId: () => selectedSearchId.value,
   refreshTasks: history.refreshTasks, acceptProgress: history.acceptProgress,
-  pollIncremental: query.pollIncremental, loadFirstPage: query.loadHitsFirstPage,
+  // Progress of the selected search also counts its hits again, once a second at most.
+  pollIncremental: () => { facets.refreshSoon(); return query.pollIncremental(); },
+  loadFirstPage: query.loadHitsFirstPage,
 });
 const search = useSearchQuery({
   imageId: () => props.imageId,
@@ -189,7 +175,8 @@ const volumes = useSearchVolumes({ imageId: () => props.imageId });
 watch(() => props.imageId, () => void volumes.ensure(), { immediate: true });
 const { exporting, exportResults, exportTask } = useSearchExport({
   imageId: () => props.imageId, selectedTask: () => selectedTask.value,
-  keyword: () => filterKeyword.value, distinct: () => distinctMode.value,
+  keyword: () => filterKeyword.value, distinct: () => query.distinctMode.value,
+  filter: () => query.hitFilter.value, sort: () => sort.value,
 });
 
 /** A record's search, run again as it ran. */
@@ -203,6 +190,30 @@ function loadTask(task: GlobalSearchHistoryEntry) {
 }
 function copyQuery(text: string) {
   void copyText(text, tr('查询'));
+}
+function clearAllFilters() {
+  filterKeywordDraft.value = '';
+  filterKeyword.value = '';
+  patternFilter.value = [];
+  fileFilter.value = null;
+  sourceKindFilter.value = [];
+  encodingFilter.value = [];
+  volumeFilter.value = [];
+  void query.loadHitsFirstPage();
+}
+function onlyPattern(hit: GlobalSearchHit) {
+  query.showPatterns([{ pattern: hit.pattern, pattern_kind: hit.pattern_kind }]);
+}
+/** The matched text of a hit joins the query as a text pattern, to follow the same value. */
+function searchText(text: string) {
+  search.addPattern({ kind: 'text', text });
+  queryBar.value?.focusInput();
+}
+/** Ctrl+F filters the results. */
+function onPageKeydown(event: KeyboardEvent) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f' || !selectedTask.value) return;
+  event.preventDefault();
+  facetBar.value?.focusKeyword();
 }
 /** A hit's file, with the matched bytes to highlight. */
 function hitLocation(hit: GlobalSearchHit): FileLocationTarget {

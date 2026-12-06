@@ -65,13 +65,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue';
+import { computed, nextTick, ref, watch, type Component } from 'vue';
 import { Eraser, ListFilter, X } from 'lucide-vue-next';
 import { tr } from '../../../composables/useLocale';
 import { joinList } from '../../../i18n/translate';
 import UiPopover from '../../../components/ui/UiPopover.vue';
 import type { SearchPattern, SearchPatternCheck } from '../../../lib/ipc/search';
 import { patternDisplay, patternIssueText, patternKindLabel, type ConditionChip, type ConditionId } from '../model/searchQuery';
+import { useChipOverflow } from '../composables/useChipOverflow';
 import { PATTERN_KIND_ICONS } from './patternIcons';
 
 const props = defineProps<{
@@ -95,8 +96,8 @@ const emit = defineEmits<{
 const rowRef = ref<HTMLElement | null>(null);
 const moreRef = ref<HTMLElement | null>(null);
 const total = computed(() => props.patterns.length + props.conditions.length);
-/** Chips shown on the row's two lines; the rest are behind "+N". */
-const visibleCount = ref(Number.MAX_SAFE_INTEGER);
+/** The row keeps two lines of chips; the rest are behind "+N". */
+const { visibleCount, measure } = useChipOverflow(rowRef, moreRef, 2);
 const listOpen = ref(false);
 const listFilter = ref('');
 
@@ -109,41 +110,6 @@ function patternTitle(pattern: SearchPattern, check: SearchPatternCheck | null):
   return lines.join('\n');
 }
 
-/**
- * Keeps the row to two lines: with every chip laid out, the chips from the third line on are
- * hidden, and as many more as the "+N" button needs room for on the second.
- */
-function measure() {
-  const row = rowRef.value;
-  const more = moreRef.value;
-  if (!row || !more) return;
-  const chips = [...row.querySelectorAll<HTMLElement>('[data-chip]')];
-  for (const chip of chips) chip.classList.remove('hidden');
-  more.classList.add('hidden');
-  const tops = [...new Set(chips.map(chip => chip.offsetTop))].sort((left, right) => left - right);
-  let cut = chips.length;
-  if (tops.length > 2) {
-    const second = tops[1];
-    cut = chips.findIndex(chip => chip.offsetTop > second);
-    for (const chip of chips.slice(cut)) chip.classList.add('hidden');
-    more.classList.remove('hidden');
-    while (cut > 0 && more.offsetTop > second) {
-      cut -= 1;
-      chips[cut].classList.add('hidden');
-    }
-  }
-  visibleCount.value = cut;
-}
-
-let observer: ResizeObserver | null = null;
-onMounted(() => {
-  measure();
-  if (typeof ResizeObserver !== 'undefined' && rowRef.value) {
-    observer = new ResizeObserver(() => measure());
-    observer.observe(rowRef.value);
-  }
-});
-onBeforeUnmount(() => observer?.disconnect());
 watch(
   () => [props.patterns.map(pattern => `${pattern.kind}:${pattern.label ?? ''}:${pattern.text}`).join('\n'), props.conditions.map(condition => condition.label).join('\n')],
   () => void nextTick(measure),

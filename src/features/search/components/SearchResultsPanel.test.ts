@@ -13,6 +13,7 @@ vi.mock('../../../lib/ipc/search', () => ({
   onGlobalSearchProgress: ipc.progress, globalSearchExport: vi.fn(), globalSearchHistoryDelete: vi.fn(),
   globalSearchHash: vi.fn(), globalSearchHashTaskId: (searchId: string) => `search-hash:${searchId}`,
   globalSearchCheck: ipc.check, globalSearchHistoryPin: vi.fn(),
+  globalSearchFacets: async ({ searchId }: { searchId: string }) => ({ search_id: searchId, total: 0, patterns: [], source_kinds: [], encodings: [], volumes: [] }),
 }));
 vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildren: vi.fn(async () => []), fsSourceLocate: vi.fn() }));
 vi.mock('../../../lib/ipc/taskRuntime', () => ({ taskCancel: vi.fn(), onTaskProgress: async () => () => {} }));
@@ -183,13 +184,17 @@ it('offers retry for a completed search read without claiming it had no hits', a
 
 it('names the volumes a search had no complete index of', async () => {
   ipc.history.mockResolvedValue([{ ...runningTask, status: 'success', unindexed: ['part:1', 'part:3'] }]); await mount();
-  const notice = document.querySelector('.status-banner.warn [title]');
-  expect([notice?.textContent, notice?.getAttribute('title')]).toEqual(['2 个卷没有完整索引', 'part:1\npart:3']);
+  const badge = document.querySelector('.footer-warning') as HTMLButtonElement;
+  expect(badge.textContent).toContain('不完整');
+  badge.click(); await settle();
+  const item = document.querySelector('.footer-warnings li');
+  expect([item?.querySelector('strong')?.textContent, [...(item?.querySelectorAll('.footer-warning-detail') ?? [])].map(detail => detail.textContent)])
+    .toEqual(['2 个卷没有完整索引', ['part:1', 'part:3']]);
 });
 
 it('renders an indeterminate fill when a running search has no progress total', async () => {
   ipc.history.mockResolvedValue([runningTask]); await mount();
-  expect(document.querySelector('.banner-progress.indeterminate > span')).not.toBeNull();
+  expect(document.querySelector('.query-progress.indeterminate > span')).not.toBeNull();
   expect(document.querySelector('.task-progress.indeterminate > span')).not.toBeNull();
   expect(document.querySelector('[role="progressbar"]')?.hasAttribute('aria-valuenow')).toBe(false);
 });

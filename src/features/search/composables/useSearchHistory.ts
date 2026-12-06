@@ -8,6 +8,7 @@ import { usePersistedRef } from '../../../composables/usePersistedRef';
 import { notifyError, notifyInfo } from '../../../composables/useToast';
 import { querySummary } from '../model/searchQuery';
 import { searchProgressPercent } from '../model/searchTaskView';
+import { formatBinaryBytes } from '../../../utils/format';
 import type { ImageId } from '../../../lib/ipc/ids';
 
 export function useSearchHistory(options: { imageId: () => ImageId }) {
@@ -53,6 +54,11 @@ export function useSearchHistory(options: { imageId: () => ImageId }) {
   const selectedPatterns = computed(() => {
     const patterns = selectedTask.value?.patterns ?? [];
     return { visible: patterns.slice(0, 4), hidden: Math.max(0, patterns.length - 4) };
+  });
+  /** Bytes the selected search read, so far while it runs; empty while none are known. */
+  const bytesLabel = computed(() => {
+    const bytes = selectedRunning.value ? selectedProgress.value?.bytes ?? 0 : selectedTask.value?.bytes_scanned ?? 0;
+    return bytes > 0 ? formatBinaryBytes(bytes, 1) : '';
   });
   const matchedFileCountLabel = computed(() =>
     (
@@ -159,7 +165,7 @@ export function useSearchHistory(options: { imageId: () => ImageId }) {
   return {
     historyVisible, tasks, loadingTasks, historyError, selectedSearchId, deletingTaskId, cancelling, runningProgress,
     selectedTask, selectedRunning, selectedProgress, progressPercent, filesDoneLabel, filesTotalLabel,
-    totalMatchesLabel, scannedLabel, selectedPatterns, matchedFileCountLabel, searchStatusTone,
+    totalMatchesLabel, scannedLabel, selectedPatterns, matchedFileCountLabel, bytesLabel, searchStatusTone,
     refreshTasks, selectTask, acceptProgress, deleteTask, togglePin, cancelSelectedTask
   };
 }

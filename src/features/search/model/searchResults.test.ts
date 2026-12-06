@@ -5,7 +5,12 @@ import {
   formatHitOffset,
   formatSearchFileSize,
   highlightSearchPattern,
+  hitCellContext,
   hitContextAnchor,
+  hitDetailSegments,
+  hitMatchText,
+  hitParts,
+  patternOfHit,
   sourceKindLabel,
 } from './searchResults';
 
@@ -76,6 +81,29 @@ describe('global search presentation helpers', () => {
       match: '',
       after: [{ text: '1234;', matched: false }],
     });
+  });
+
+  it('cuts the full context where the backend located the match, by code points', () => {
+    const located = { ...hit, context_full: '😀 密码=Password1\nnext', match_start: 5, match_chars: 9 };
+    expect(hitParts(located)).toEqual({ before: '😀 密码=', match: 'Password1', after: '\nnext' });
+    expect(hitParts({ ...located, match_start: 40 })).toBeNull();
+    expect(hitParts({ ...located, match_start: undefined })).toBeNull();
+    expect(hitCellContext(located)).toEqual({
+      before: [{ text: '😀 密码=', matched: false }], match: 'Password1', after: [{ text: ' / next', matched: false }],
+    });
+    expect(hitDetailSegments(located)).toEqual([
+      { text: '😀 密码=', matched: false }, { text: 'Password1', matched: true }, { text: '\nnext', matched: false },
+    ]);
+    expect(hitMatchText(located)).toBe('Password1');
+    // Bytes are not searched as text.
+    expect(hitMatchText({ ...located, pattern_kind: 'hex', encoding: '' })).toBeNull();
+  });
+
+  it('finds the pattern of a search a hit belongs to', () => {
+    const patterns = [{ kind: 'text' as const, text: 'password' }, { kind: 'regex' as const, text: 'password', label: '口令' }];
+    expect(patternOfHit(hit, patterns)).toEqual(patterns[0]);
+    expect(patternOfHit({ pattern: 'password', pattern_kind: 'regex' }, patterns)?.label).toBe('口令');
+    expect(patternOfHit({ pattern: 'other', pattern_kind: 'hex' }, patterns)).toBeUndefined();
   });
 
   it('highlights every pattern match without changing its original casing', () => {

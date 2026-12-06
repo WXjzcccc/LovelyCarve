@@ -1,7 +1,7 @@
 import { sourceText, type Translator } from '../../../i18n/translate';
 // Presentation helpers for global search hits. IPC provides snake_case `GlobalSearchHit` records
 // from lib/ipc/search.ts. These helpers format and highlight them without holding state.
-import type { GlobalSearchHit } from '../../../lib/ipc/search';
+import type { GlobalSearchHit, SearchPattern } from '../../../lib/ipc/search';
 
 export interface HighlightSegment {
   text: string;
@@ -79,6 +79,76 @@ export function centerSearchContext(text: string, pattern: string, anchor: numbe
     match: text.slice(start, end),
     after: highlightSearchPattern(text.slice(end), pattern),
   };
+}
+
+/** A hit's full context cut where the backend says its match lies. */
+export interface HitParts {
+  before: string;
+  match: string;
+  after: string;
+}
+
+/**
+ * The full context of a hit around its match, at the position the backend stored (its first
+ * character and length in code points; for a hit shown as bytes, in the pair text). `null` for a
+ * hit stored without positions, or one whose match lies past the stored context.
+ */
+export function hitParts(hit: Pick<GlobalSearchHit, 'context_full' | 'match_start' | 'match_chars'>): HitParts | null {
+  const start = hit.match_start;
+  if (start === undefined || start === null || !hit.match_chars) return null;
+  const chars = Array.from(hit.context_full);
+  if (start >= chars.length) return null;
+  const end = Math.min(chars.length, start + hit.match_chars);
+  return { before: chars.slice(0, start).join(''), match: chars.slice(start, end).join(''), after: chars.slice(end).join('') };
+}
+
+/** Line breaks as the one-line preview shows them. */
+function oneLine(text: string): string {
+  return text.replace(/\r?\n/g, ' / ');
+}
+
+/** Characters of the context the table cell keeps after the match; the cell cuts the rest. */
+const CELL_AFTER_CHARS = 240;
+
+/**
+ * What the table cell shows: the match the backend located, centered, with the context on either
+ * side on one line; for a hit without a position, the pattern match nearest to where the backend
+ * cut the preview (`centerSearchContext`).
+ */
+export function hitCellContext(hit: GlobalSearchHit): CenteredContext {
+  const parts = hitParts(hit);
+  if (!parts) return centerSearchContext(hit.context_preview, hit.pattern, hitContextAnchor(hit));
+  return {
+    before: [{ text: oneLine(parts.before), matched: false }],
+    match: oneLine(parts.match),
+    after: [{ text: oneLine(Array.from(parts.after).slice(0, CELL_AFTER_CHARS).join('')), matched: false }],
+  };
+}
+
+/**
+ * The full context of the detail view as highlighted segments: the located match, else every
+ * literal occurrence of the pattern.
+ */
+export function hitDetailSegments(hit: GlobalSearchHit): HighlightSegment[] {
+  const parts = hitParts(hit);
+  if (!parts) return highlightSearchPattern(hit.context_full || hit.context_preview, hit.pattern);
+  return [
+    { text: parts.before, matched: false },
+    { text: parts.match, matched: true },
+    { text: parts.after, matched: false },
+  ].filter(segment => segment.text);
+}
+
+/** The matched text of a hit, for searching it: the located match, else nothing. */
+export function hitMatchText(hit: GlobalSearchHit): string | null {
+  const parts = hitParts(hit);
+  return parts && hit.pattern_kind !== 'hex' && hit.encoding ? parts.match : null;
+}
+
+/** The pattern of a search a hit belongs to, by kind and text (presets keep their name there). */
+export function patternOfHit(hit: Pick<GlobalSearchHit, 'pattern' | 'pattern_kind'>, patterns: readonly SearchPattern[]): SearchPattern | undefined {
+  const kind = hit.pattern_kind === 'keyword' ? 'text' : hit.pattern_kind;
+  return patterns.find(pattern => pattern.kind === kind && pattern.text === hit.pattern);
 }
 
 /** Split context into case-insensitive highlighted spans for rendering with `<mark>`. */
