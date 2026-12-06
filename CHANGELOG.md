@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-06
+
 ### Added
 
 - 十个 iOS 分析插件，共 132 个分析器，解析 iPhone 与 iPad 的短信、通话、联系人、邮件、备忘录、浏览记录、照片、应用使用、系统留存内容、到访地点、健康、钱包与系统日志，以及微信、WhatsApp、Telegram 等 48 个聊天与社交应用和五种云盘，每条记录可定位到源文件。从插件市场安装，见 [iOS 分析插件](docs/IOS_PLUGINS.md)。
@@ -572,7 +574,8 @@
 - 可选二维码识别与 OCR 构建；默认轻量构建关闭这些功能，完整构建通过 `*-full` 配方启用。
 - 源码构建、Windows 安装包与便携包、CLI 和插件的本地打包配方，以及使用、开发、接口和第三方来源说明。
 
-[Unreleased]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.3.0...v1.4.0

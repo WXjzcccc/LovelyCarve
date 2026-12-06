@@ -1597,6 +1597,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "grep-matcher"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2749f3ee57cd8e3ec525b1e7767303128ee83bd19b3ea2e878e3be793f6484c3"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "grep-regex"
+version = "0.1.15"
+dependencies = [
+ "bstr",
+ "grep-matcher",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "gzipf"
 version = "0.1.0"
 dependencies = [
@@ -2344,7 +2364,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "lovelycarve"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "ad1-core",
  "aes 0.9.3",
@@ -2391,6 +2411,8 @@ dependencies = [
  "gfs2-reader",
  "goblin",
  "gpt",
+ "grep-matcher",
+ "grep-regex",
  "gzipf",
  "hammer-reader",
  "hammer2-reader",
@@ -2505,7 +2527,7 @@ dependencies = [
 
 [[package]]
 name = "lovelycarve-component-abi"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "serde",
 ]
@@ -2539,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "lovelycarve-python"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "lovelycarve",
