@@ -98,108 +98,22 @@ pub struct WalkOutcome {
     pub unreadable: Vec<UnreadableDirectory>,
 }
 
-/// The partition whose index holds an LVM logical volume (`lvm:N:M` →
-/// `part:N`); `None` for every other key. Walking an LVM partition descends
-/// into its logical volumes, so each one is a subtree of the partition's
-/// index. An index of its own would hold the same files a second time, and
-/// every search over the evidence would read them twice.
-pub fn logical_volume_partition(volume_key: &str) -> Option<VolumeKey> {
-    let (partition, _) = crate::core::filesystem::volumes::lvm::parse_lvm_id(volume_key)?;
-    Some(format!("part:{partition}").into())
-}
-
-/// The volumes of an image that get an index: the partitions with a file
-/// system that can be read, or the single `root` of a logical source. An
-/// encrypted partition is one once it is unlocked. A multi-device file system
-/// is indexed once, through the partition that opens it.
-pub fn browsable_volume_keys(image: &EvidenceSession) -> Vec<VolumeKey> {
-    if image.docker.is_some()
-        || image.folder.is_some()
-        || image.tar.is_some()
-        || image.zip.is_some()
-        || image.sevenz.is_some()
-        || image.ad1.is_some()
-    {
+/// The volumes of an image that get an index, each its own: the partitions
+/// with a file system that can be read, the logical volumes and APFS volumes
+/// containers hold, or the single `root` of a logical source. An encrypted
+/// partition is one once it is unlocked. Containers have no index, and a
+/// multi-device file system is indexed once, through the partition that
+/// opens it.
+pub fn browsable_volume_keys(image: &Arc<EvidenceSession>) -> Vec<VolumeKey> {
+    if crate::core::filesystem::volume_table::is_logical(image) {
         return vec![ROOT_VOLUME_KEY.into()];
     }
-    let browsable = image.partitions.iter().filter(|partition| {
-        let key = format!("part:{}", partition.id);
-        partition.opens_volume()
-            && match image.decrypted_session_for_node(&key) {
-                Some(plaintext) => plaintext
-                    .partitions
-                    .iter()
-                    .any(|part| holds_files(part.kind)),
-                None => holds_files(partition.kind),
-            }
-    });
-    browsable
-        .map(|partition| format!("part:{}", partition.id).into())
+    crate::core::filesystem::volume_table::volume_table(image)
+        .volumes()
+        .iter()
+        .filter(|volume| volume.indexed())
+        .map(|volume| VolumeKey::from(volume.volume_key.clone()))
         .collect()
-}
-
-/// Whether a partition of this kind, if it is not encrypted, has files.
-fn holds_files(kind: PartitionKind) -> bool {
-    matches!(
-        kind,
-        PartitionKind::Ext4
-            | PartitionKind::Btrfs
-            | PartitionKind::Fat32
-            | PartitionKind::Fat12
-            | PartitionKind::Fat16
-            | PartitionKind::ExFat
-            | PartitionKind::Cdfs
-            | PartitionKind::Squashfs
-            | PartitionKind::Cramfs
-            | PartitionKind::Ubifs
-            | PartitionKind::Jffs2
-            | PartitionKind::Yaffs2
-            | PartitionKind::Yaffs1
-            | PartitionKind::Erofs
-            | PartitionKind::F2fs
-            | PartitionKind::Qnx4
-            | PartitionKind::Qnx6
-            | PartitionKind::QnxEtfs
-            | PartitionKind::QnxEfs
-            | PartitionKind::Udf
-            | PartitionKind::Hfs
-            | PartitionKind::Mfs
-            | PartitionKind::Littlefs
-            | PartitionKind::Spiffs
-            | PartitionKind::Hammer
-            | PartitionKind::Hammer2
-            | PartitionKind::Jfs
-            | PartitionKind::Reiserfs
-            | PartitionKind::Reiser4
-            | PartitionKind::Amiga
-            | PartitionKind::Befs
-            | PartitionKind::Gfs1
-            | PartitionKind::Gfs2
-            | PartitionKind::Ocfs1
-            | PartitionKind::Ocfs2
-            | PartitionKind::Nilfs2
-            | PartitionKind::Bcachefs
-            | PartitionKind::Vmfs
-            | PartitionKind::Hpfs
-            | PartitionKind::Vxfs
-            | PartitionKind::AixJfs
-            | PartitionKind::UnixwareBfs
-            | PartitionKind::Xdvdfs
-            | PartitionKind::Fatx
-            | PartitionKind::Minix
-            | PartitionKind::Minifs
-            | PartitionKind::Romfs
-            | PartitionKind::Ubi
-            | PartitionKind::ApfsContainer
-            | PartitionKind::HfsPlus
-            | PartitionKind::HfsX
-            | PartitionKind::Lvm
-            | PartitionKind::Ntfs
-            | PartitionKind::Refs
-            | PartitionKind::Ufs
-            | PartitionKind::Xfs
-            | PartitionKind::Zfs
-    )
 }
 
 /// Size of the source volume for `volume_key`, used to detect an index that

@@ -7,8 +7,9 @@ import { useConfirmHost } from '../../../composables/useConfirm';
 import type { CaseInfo, CaseListItem, SnapshotProgress } from '../../../lib/ipc/cases';
 import type { ImageInfo } from '../../../lib/ipc/image';
 
-const mocked = vi.hoisted(() => ({ session: vi.fn() }));
+const mocked = vi.hoisted(() => ({ session: vi.fn(), volumes: vi.fn() }));
 vi.mock('../composables/useCaseSession', () => ({ useCaseSession: mocked.session }));
+vi.mock('../../../lib/ipc/fs/query', () => ({ fsVolumes: mocked.volumes }));
 vi.mock('../../raid/api', () => ({ useRaidOverview: () => ({ stack: { value: null } }) }));
 const caseInfo: CaseInfo = { id: 'case', name: '示例案件', dir: 'D:\\cases\\demo', case_number: 'CASE-001', examiner: '', description: '', locked: false, schema_version: 1, created_at: '', updated_at: '2025-12-31T23:59:00', evidence: [], snapshots: [] };
 const imageInfo = { source_format: 'folder', partitions: [] } as unknown as ImageInfo;
@@ -19,7 +20,7 @@ function makeSession() {
   return { activeCase: shallowRef<CaseInfo | null>(caseInfo), cases: ref<CaseListItem[]>([]), snapshots: ref([]), buildProgress: ref(new Map<string, SnapshotProgress>()), busy: ref(false), registryLoading: ref(false), registryError: ref(''), pickDirectory: vi.fn(), createCase: vi.fn(), openCase: vi.fn(), closeCase: vi.fn(), setLocked: vi.fn(), removeCase: vi.fn(), buildSnapshot: vi.fn(), cancelBuild: vi.fn(), removeEvidence: vi.fn(), refreshActive: vi.fn().mockResolvedValue(undefined), refreshCases: vi.fn().mockResolvedValue(undefined) };
 }
 async function settle() { for (let index = 0; index < 6; index++) await nextTick(); }
-beforeEach(() => { session = makeSession(); mocked.session.mockReturnValue(session); host = document.createElement('div'); document.body.append(host); });
+beforeEach(() => { session = makeSession(); mocked.session.mockReturnValue(session); mocked.volumes.mockResolvedValue([]); host = document.createElement('div'); document.body.append(host); });
 afterEach(() => {
   useConfirmHost().onCancel(); app?.unmount(); host.remove();
   document.querySelectorAll('.confirm-overlay').forEach(overlay => overlay.remove());
@@ -67,6 +68,15 @@ describe('case manager feedback and focus', () => {
     session.activeCase.value = null; session.registryError.value = '读取案件列表失败'; await settle();
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('读取案件列表失败');
     button('重试').click(); await settle(); expect(session.refreshCases).toHaveBeenCalledTimes(2);
+  });
+
+  it('lists the volumes of disk evidence that get an index, by number and title', async () => {
+    const volume = (number: number, volume_key: string, title: string, indexed: boolean) => ({ number, name: `p${number}`, node_id: volume_key, volume_key, role: 'partition', filesystem: 'ext4', size: 1, title, container: null, member_of: null, browsable: true, indexed });
+    mocked.volumes.mockResolvedValue([volume(0, 'part:0', 'boot', true), volume(1, 'part:1', 'ubuntu-vg', false), volume(2, 'lvm:1:0', 'ubuntu-lv', true)]);
+    app = createApp(CaseManagerModal, { visible: true, imageId: 'disk', imageInfo: { source_format: 'raw', partitions: [] } as unknown as ImageInfo });
+    app.mount(host); await settle();
+    expect(mocked.volumes).toHaveBeenCalledWith({ imageId: 'disk' });
+    expect([...host.querySelectorAll('.vol-name')].map(element => element.textContent)).toEqual(['分区 0 boot', '分区 2 ubuntu-lv']);
   });
 
   it('keeps a different image usable while an older snapshot submission is pending', async () => {

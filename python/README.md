@@ -20,7 +20,7 @@ python -m pip install lovelycarve
 
 ## 快速开始
 
-打开一份 E01，列出卷，再从 NTFS 卷中读出 SAM 配置单元、找出所有事件日志。把 `disk.E01` 换成你的镜像路径，`part:2` 换成 `image.volumes` 中的卷。
+打开一份 E01，列出卷，再从 NTFS 卷中读出 SAM 配置单元、找出所有事件日志。把 `disk.E01` 换成你的镜像路径，`p2` 换成 `image.volumes` 中的卷名。
 
 ```python
 import lovelycarve as lc
@@ -28,9 +28,9 @@ import lovelycarve as lc
 with lc.open("disk.E01") as image:
     print(image.format, image.size, image.partition_table)
     for volume in image.volumes:
-        print(volume.id, volume.name, volume.filesystem, volume.size, volume.locked)
+        print(volume.name, volume.filesystem, volume.title, volume.size, volume.locked)
 
-    system = image.volume("part:2")
+    system = image.volume("p2")
     sam = (system / "Windows/System32/config/SAM").read_bytes()
     for log in (system / "Windows/System32/winevt/Logs").glob("*.evtx"):
         print(log, log.stat().size, log.stat().modified)
@@ -70,8 +70,8 @@ for path in (system / "Users/alice/Documents").iterdir(deleted=True):
 | --- | --- |
 | `image.path`、`image.format`、`image.size`、`image.sector_size` | 路径、格式（如 `raw`、`ewf`、`vmdk`、`zip`）、逻辑字节数与扇区大小 |
 | `image.partition_table`、`image.disk_id` | 分区表类型（`mbr`、`gpt`，整盘即一个卷时为 `volume`）与磁盘标识 |
-| `image.volumes` | 镜像根下的卷，元组 |
-| `image.volume(key)` | 按 ID（`part:2`）取卷，其次按唯一的名称；锁定分区列为 `unsupported:N`，也可写 `part:N` |
+| `image.volumes` | 镜像根下的卷，元组，与 CLI 的卷表同序同名 |
+| `image.volume(key)` | 按卷名 `p<N>` 取卷（也可写 `P3`、`分区3`、`分区 3`），或按根条目 ID（`part:3`、`lvm:2:0`）；锁定分区列为 `unsupported:N`，也可写 `part:N` |
 | `image.root` | 只有一个卷时，它的根目录 `Path`；有多个卷时抛 `ValueError` |
 | `image.read(offset, size)` | 镜像逻辑字节，单次最多 64 MiB；对归档调用时读取容器本身 |
 | `image.open()` | 镜像逻辑字节的可定位二进制流 |
@@ -81,14 +81,16 @@ for path in (system / "Users/alice/Documents").iterdir(deleted=True):
 
 ## 卷
 
-`Volume` 是镜像根下的一个条目：分区、镜像根下的 Docker 容器集合，或归档 / 目录检材的根。
+`Volume` 是镜像根下的一个条目：分区表的每个表项，以及容器里的每个卷（LVM 逻辑卷、APFS 卷与快照），平铺编号为 `p<N>`，与 CLI 地址中的卷同名；或归档 / 目录检材的根。容器所在的分区只列出未分配区段。
 
 | 接口 | 说明 |
 | --- | --- |
-| `volume.id`、`volume.name` | 根条目 ID（`part:0`、`unsupported:1`、`zip:`）与显示名 |
-| `volume.filesystem` | 文件系统或容器，如 `ntfs`、`ext4`、`fat12`、`apfscontainer`、`lvm`、`bitlocker`、`zip`；未识别时为 `None` |
+| `volume.name`、`volume.number` | 卷名 `p<N>` 与编号 `N`（从 0 起）；归档 / 目录检材的根以来源命名，编号为 `None` |
+| `volume.id` | 根条目 ID（`part:0`、`lvm:2:0`、`apfs:part:1:0:`、`unsupported:1`、`zip:`），只作标识 |
+| `volume.title`、`volume.container` | 卷自己的名称（分区标签、卷组名、逻辑卷名、APFS 卷名）与所在容器的编号 |
+| `volume.filesystem` | 文件系统或容器，如 `ntfs`、`ext4`、`fat12`、`apfs`、`apfscontainer`、`lvm`、`bitlocker`、`zip`；未识别时为 `None` |
 | `volume.label`、`volume.guid` | 分区标签与 GPT 唯一分区 GUID（`uuid.UUID`） |
-| `volume.offset`、`volume.size` | 分区在镜像中的字节偏移与长度；不是镜像中一段字节的卷为 `None` |
+| `volume.offset`、`volume.size` | 分区在镜像中的字节偏移与长度；逻辑卷只有长度；不是镜像中一段字节的卷偏移为 `None` |
 | `volume.encryption`、`volume.locked` | `bitlocker`、`luks` 或 `filevault`；加密且未解锁时 `locked` 为真 |
 | `volume.root`、`volume / "a/b"`、`volume.joinpath(...)` | 卷内的 `Path` |
 | `volume.node(id)` | 按节点 ID 找到节点的路径；在卷内逐层查找，含已删除条目，大卷上较慢 |

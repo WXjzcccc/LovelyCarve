@@ -52,11 +52,14 @@ class ImageTests(ImageTestCase):
                  volume.locked),
                 ("part:0", "fat12", 0, len(volume_bytes), None, False),
             )
-            self.assertIs(image.volume("part:0"), volume)
-            self.assertIs(image.volume(volume.name), volume)
+            # The image root names the volume p0; its ID still finds it.
+            self.assertEqual((volume.name, volume.number, volume.container), ("p0", 0, None))
+            for key in ("p0", "P0", "分区0", "分区 0", "part:0"):
+                self.assertIs(image.volume(key), volume)
             self.assertIs(image.root, volume.root)
-            with self.assertRaises(KeyError):
-                image.volume("part:9")
+            for key in ("p9", "part:9", "p", "0"):
+                with self.assertRaises(KeyError):
+                    image.volume(key)
         self.assertEqual(path.read_bytes(), volume_bytes)
 
     def test_image_bytes_clip_at_the_end(self) -> None:
@@ -92,6 +95,8 @@ class ImageTests(ImageTestCase):
                 (bitlocker.id, bitlocker.filesystem, bitlocker.encryption, bitlocker.locked),
                 ("unsupported:1", "bitlocker", "bitlocker", True),
             )
+            self.assertEqual((fat.name, bitlocker.name), ("p0", "p1"))
+            self.assertIs(image.volume("p1"), bitlocker)
             self.assertIs(image.volume("part:1"), bitlocker)
             with bitlocker.open() as stream:
                 self.assertEqual(stream.read(11)[3:], b"-FVE-FS-")

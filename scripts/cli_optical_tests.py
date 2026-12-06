@@ -83,9 +83,9 @@ def test_optical_discs(cli, root):
         payload = node("disc", path_id("cdfs:part:1:", "/PAYLOAD.BIN"))
         rows = cli.results([
             request("open", "evidence", "add", cue, "--as", "disc"),
-            request("list", "ls", "/disc/part:1"),
+            request("list", "ls", "/disc/p1"),
             request("read", "cat", payload, "--offset", "2043", "--length", "29"),
-            request("file-hash", "hash", "/disc/part:1/PAYLOAD.BIN", "--algo", "sha256"),
+            request("file-hash", "hash", "/disc/p1/PAYLOAD.BIN", "--algo", "sha256"),
             request("source-hash", "evidence", "hash", "disc", "--algo", "sha256"),
             request("file-export", "export", payload, "-o", file_export),
             request("source-export", "evidence", "export", "disc", "-o", raw_export),

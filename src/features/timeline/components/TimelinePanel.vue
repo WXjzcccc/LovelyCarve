@@ -141,7 +141,7 @@ onScopeDispose(() => { initGeneration++; });
       <UiTransition kind="dock"><TimelineEventDetail v-if="selectedRow" :row="selectedRow" :time="formatEpoch(selectedRow.tl_time, tzHours)" :tone="flagTone(selectedRow.tl_flag)" :icon="dataTypeIcon(selectedRow.data_type)" :locating="locating" @open="openRow" @open-result="emit('open-result', $event.tid)" @close="selectedRowId = null" /></UiTransition>
     </div>
     </template>
-    <TimelineFilterDialog :dialog="dialog" :type-groups="typeGroups" @close="dialog.open = false"
+    <TimelineFilterDialog :dialog="dialog" :type-groups="typeGroups" :image-id="imageId" @close="dialog.open = false"
       @apply="applyConfigDialog" @toggle-group="toggleDialogGroup" @toggle-pair="toggleDialogPair" />
   </section>
 </template>

@@ -456,12 +456,13 @@ async fn unlock_apfs(
     );
     drop(images);
     state.flat_walk_cache.lock().purge_image(&source.id);
-    let partition_key = format!("part:{}", prepared.partition_id);
+    // The unlocked APFS volume is a volume of its own, with its own index.
+    let volume_key = apfs::apfs_node_id(prepared.partition_id, prepared.volume_index, "");
     crate::app::workflows::snapshot::case_snapshot::snapshot_unlocked_volume(
         app,
         state,
         Arc::clone(&source),
-        partition_key.into(),
+        volume_key.into(),
     )
     .await;
     Ok(UnlockResult {

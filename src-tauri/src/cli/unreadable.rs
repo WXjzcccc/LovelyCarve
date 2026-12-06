@@ -2,54 +2,31 @@
 //! and the first of them by the address each is read by. One read from the
 //! volume indexes also names the volumes without a complete index. A result
 //! that covers everything carries none of these fields.
-use std::collections::HashMap;
-
 use serde_json::{json, Value};
 
-use super::{
-    cmd::{
-        browse::{address_from_root_path, root_ids},
-        tasks::index_address,
-    },
-    exec::Exec,
-    output, render,
-    workspace::Target,
-    CliError,
-};
+use super::{output, render, volume_names::VolumeNames, workspace::Target};
 use crate::core::{
     casework::case_ledger_volumes::IndexGaps,
     filesystem::tree::unreadable::{UnreadableDirectories, UnreadableDirectory},
 };
 
-/// Addresses for the paths a walk reports below the directory it starts at.
+/// Addresses for the paths a walk reports below the directory it starts at:
+/// the start's address and the names below it, the first ones the volumes'
+/// `p<N>` for a walk from the evidence root.
 pub struct WalkPaths {
-    alias: String,
     start: String,
-    /// Set for a walk from the evidence root, whose first level addresses
-    /// write as IDs.
-    root_ids: Option<HashMap<String, String>>,
 }
 
 impl WalkPaths {
-    pub async fn below(exec: &Exec, start: &Target) -> Result<Self, CliError> {
-        let root_ids = if start.location.is_empty() {
-            Some(root_ids(exec, start.image_id()).await?)
-        } else {
-            None
-        };
-        Ok(Self {
-            alias: start.evidence.alias.clone(),
+    pub fn below(start: &Target) -> Self {
+        Self {
             start: start.address(),
-            root_ids,
-        })
+        }
     }
 
     /// The address of `path`: `/…`, or empty for the start itself.
     pub fn address(&self, path: &str) -> String {
-        match &self.root_ids {
-            Some(ids) => address_from_root_path(&self.alias, ids, path),
-            None => format!("{}{path}", self.start),
-        }
+        format!("{}{path}", self.start)
     }
 }
 
@@ -81,26 +58,25 @@ impl Unreadable {
         self.add(found, |directory| paths.address(&directory.path));
     }
 
-    /// Adds those the volume indexes of the evidence `alias` lack. Evidence
-    /// need not be open for that.
-    pub fn add_indexed(&mut self, alias: &str, found: &UnreadableDirectories) {
+    /// Adds those the volume indexes of the evidence `alias` lack, its
+    /// volumes named by `names`. Evidence need not be open for that.
+    pub fn add_indexed(&mut self, alias: &str, names: &VolumeNames, found: &UnreadableDirectories) {
         self.add(found, |directory| {
             // A directory whose own record could not be read has no path.
             if directory.path.is_empty() && directory.node_id != directory.volume_key {
                 format!("/{alias}/@{}", directory.node_id)
             } else {
-                let volume = index_address(alias, &directory.volume_key);
-                format!("{volume}{}", directory.path)
+                names.path_address(alias, &directory.volume_key, &directory.path)
             }
         });
     }
 
     /// Adds what a read over the volume indexes of the evidence `alias` lacks.
-    pub fn add_gaps(&mut self, alias: &str, gaps: &IndexGaps) {
-        self.add_indexed(alias, &gaps.unreadable);
+    pub fn add_gaps(&mut self, alias: &str, names: &VolumeNames, gaps: &IndexGaps) {
+        self.add_indexed(alias, names, &gaps.unreadable);
         let volumes = gaps.unindexed.iter();
         self.unindexed
-            .extend(volumes.map(|volume| index_address(alias, volume)));
+            .extend(volumes.map(|volume| names.address(alias, volume)));
     }
 
     /// Writes the fields into a result or a row that lacks something.
@@ -161,13 +137,17 @@ mod tests {
     #[test]
     fn an_index_names_directories_below_its_volume() {
         for (volume_key, path, node_id, address) in [
-            ("part:0", "/a/b", "dir-b", "/ev/part:0/a/b"),
-            ("part:0", "", "part:0", "/ev/part:0"),
+            ("part:0", "/a/b", "dir-b", "/ev/p0/a/b"),
+            ("part:0", "", "part:0", "/ev/p0"),
             ("part:0", "", "ntfs:part:0:42", "/ev/@ntfs:part:0:42"),
-            ("root", "/data/b", "dir-b", "/ev/data/b"),
+            ("root", "/data/b", "dir-b", "/ev/b"),
         ] {
             let mut missing = Unreadable::default();
-            missing.add_indexed("ev", &found(volume_key, path, node_id));
+            missing.add_indexed(
+                "ev",
+                &VolumeNames::default(),
+                &found(volume_key, path, node_id),
+            );
             let mut result = json!({});
             missing.insert_into(&mut result);
             assert_eq!(result["unreadableDirs"][0]["path"], address);
@@ -177,11 +157,9 @@ mod tests {
     #[test]
     fn a_walk_names_directories_below_its_start() {
         let below = WalkPaths {
-            alias: "ev".into(),
-            start: "/ev/part:0/home".into(),
-            root_ids: None,
+            start: "/ev/p0/home".into(),
         };
-        assert_eq!(below.address(""), "/ev/part:0/home");
+        assert_eq!(below.address(""), "/ev/p0/home");
         let mut missing = Unreadable::default();
         missing.add_walked(&below, &found("", "/a/b", "dir-b"));
         let mut result = json!({ "total": 4 });
@@ -191,17 +169,9 @@ mod tests {
             json!({
                 "total": 4,
                 "unreadableDirCount": 1,
-                "unreadableDirs": [{"path": "/ev/part:0/home/a/b", "error": "no clusters"}],
+                "unreadableDirs": [{"path": "/ev/p0/home/a/b", "error": "no clusters"}],
             })
         );
-        // From the evidence root the first level is written as its ID.
-        let root = WalkPaths {
-            alias: "ev".into(),
-            start: "/ev".into(),
-            root_ids: Some([("a".to_owned(), "part:0".to_owned())].into()),
-        };
-        assert_eq!(root.address("/a/b"), "/ev/part:0/b");
-        assert_eq!(root.address(""), "/ev");
     }
 
     #[test]
@@ -216,11 +186,11 @@ mod tests {
     fn rows_are_followed_by_the_directories_they_lack() {
         let row = json!({
             "unreadableDirCount": 30,
-            "unreadableDirs": [{"path": "/ev/part:0/a", "error": "no clusters"}],
+            "unreadableDirs": [{"path": "/ev/p0/a", "error": "no clusters"}],
         });
         assert_eq!(
             render_rows(&[json!({}), row]),
-            "\n读不出的目录  错误\n/ev/part:0/a  no clusters\n… 另有 29 个读不出的目录\n"
+            "\n读不出的目录  错误\n/ev/p0/a      no clusters\n… 另有 29 个读不出的目录\n"
         );
     }
 }

@@ -259,7 +259,7 @@ pub(crate) fn disk_gap_nodes(image: &Arc<EvidenceSession>) -> Vec<FsNode> {
         .enumerate()
         .map(|(idx, (offset, len))| FsNode {
             id: format!("diskgap:0x{offset:x}:0x{len:x}"),
-            name: format!("未使用空间{}", idx + 1),
+            name: format!("gap{idx}"),
             parent_id: None,
             kind: NodeKind::File,
             size: len,
@@ -272,9 +272,9 @@ pub(crate) fn disk_gap_nodes(image: &Arc<EvidenceSession>) -> Vec<FsNode> {
         .collect()
 }
 
-/// The evidence-root entry of `partition`: a browsable `part:N` volume, or an
-/// `unsupported:N` leaf for kinds without a reader and for member devices of
-/// a filesystem another partition opens.
+/// The evidence-root entry of `partition`, named `p<N>` after its id: a
+/// browsable `part:N` volume, or an `unsupported:N` leaf for kinds without a
+/// reader and for member devices of a filesystem another partition opens.
 pub(crate) fn partition_node(image: &Arc<EvidenceSession>, partition: &Partition) -> FsNode {
     let supported = partition.opens_volume()
         && matches!(
@@ -346,12 +346,7 @@ pub(crate) fn partition_node(image: &Arc<EvidenceSession>, partition: &Partition
         } else {
             format!("unsupported:{}", partition.id)
         },
-        name: crate::core::common::navigation_name::volume_name(
-            &partition
-                .label
-                .clone()
-                .unwrap_or_else(|| partition_name(partition)),
-        ),
+        name: crate::core::filesystem::volume_table::volume_name(u32::from(partition.id)),
         parent_id: None,
         kind: if supported {
             NodeKind::Dir
@@ -365,11 +360,4 @@ pub(crate) fn partition_node(image: &Arc<EvidenceSession>, partition: &Partition
         link_target: None,
         has_snapshot: false,
     }
-}
-
-fn partition_name(partition: &Partition) -> String {
-    // Keep only the number in the navigation name. Partition cards and details already show
-    // filesystem type and geometry, such as starting LBA, and repeating them would lengthen paths
-    // and breadcrumbs. Prefer a GPT volume label when available. See partition_node.
-    format!("分区{}", partition.id)
 }

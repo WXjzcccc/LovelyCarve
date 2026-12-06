@@ -644,7 +644,7 @@ fn a_hard_linked_file_is_read_once_and_hit_under_every_name() {
 }
 
 #[test]
-fn a_logical_volume_is_scanned_once_through_its_partition_index() {
+fn a_logical_volume_is_scanned_through_its_own_index() {
     let dir = tempfile::tempdir().expect("tempdir");
     let image = planted_image(dir.path(), &[]);
     let case_dir = dir.path().join("case");
@@ -663,19 +663,21 @@ fn a_logical_volume_is_scanned_once_through_its_partition_index() {
             "/inline",
         )],
     );
-    // Walking an LVM partition descends into its logical volumes: the
-    // partition's index holds each one as a subtree.
-    let logical_volume = [
-        entry("part:2", "lvm:2:0", "root", NodeKind::Dir, "/root"),
-        entry(
+    // A logical volume has an index of its own; the LVM partition that holds
+    // it has none.
+    publish_volume(
+        &mut case,
+        "image-1",
+        "lvm:2:0",
+        built_at,
+        &[entry(
             "lvm:2:0",
             "ext4:lvm:2:0:12",
             "inline",
             NodeKind::File,
-            "/root/inline",
-        ),
-    ];
-    publish_volume(&mut case, "image-1", "part:2", built_at, &logical_volume);
+            "/inline",
+        )],
+    );
     let cancel = CancellationToken::new();
     let resolve = |scope: GlobalSearchScope| {
         let options = GlobalSearchOptions {
@@ -699,44 +701,24 @@ fn a_logical_volume_is_scanned_once_through_its_partition_index() {
         let nodes: Vec<String> = sources.into_iter().map(|source| source.node_id).collect();
         (nodes, files_total)
     };
-    let partition = || GlobalSearchScope {
-        partitions: vec!["part:2".to_string()],
+    let volume = |key: &str| GlobalSearchScope {
+        partitions: vec![key.to_string()],
         ..GlobalSearchScope::default()
     };
     let lv_file = || vec!["ext4:lvm:2:0:12".to_string()];
 
+    // Indexes are read in volume key order.
     assert_eq!(
         resolve(GlobalSearchScope::default()),
         (
-            vec!["ext4:part:1:12".to_string(), "ext4:lvm:2:0:12".to_string()],
+            vec!["ext4:lvm:2:0:12".to_string(), "ext4:part:1:12".to_string()],
             2
         )
     );
-    assert_eq!(resolve(partition()), (lv_file(), 1));
-    // One logical volume alone is its subtree in the partition's index.
-    let tree = GlobalSearchScope {
-        tree_nodes: vec!["lvm:2:0".to_string()],
-        ..GlobalSearchScope::default()
-    };
-    assert_eq!(resolve(tree), (lv_file(), 1));
-
-    // A partition scope names indexes by their key: an index a logical volume
-    // got of its own (older builds published one on request) is not pulled
-    // in with its partition, which already holds the same files.
-    publish_volume(
-        &mut case,
-        "image-1",
-        "lvm:2:0",
-        built_at,
-        &[entry(
-            "lvm:2:0",
-            "ext4:lvm:2:0:12",
-            "inline",
-            NodeKind::File,
-            "/inline",
-        )],
-    );
-    assert_eq!(resolve(partition()), (lv_file(), 1));
+    // A volume scope names the logical volume's own index; the partition
+    // holding the volume group names none.
+    assert_eq!(resolve(volume("lvm:2:0")), (lv_file(), 1));
+    assert_eq!(resolve(volume("part:2")), (Vec::new(), 0));
 }
 
 #[test]

@@ -17,6 +17,7 @@ use lovelycarve_lib::core::{
             fs_tree::{ChildrenOptions, FsNode, FsSession, NodeKind},
             path_resolution::{case_rule, CaseRule, LastLink, PathError, PathResolution},
         },
+        volume_table::volume_table,
     },
 };
 use pyo3::{
@@ -289,6 +290,31 @@ impl Image {
         }
         metadata.set_item("partitions", partitions)?;
         Ok(metadata)
+    }
+
+    /// The volume table: every volume the image root lists, by number, with
+    /// its root entry's id, role, file system, title and container.
+    fn volume_table<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        // Building the table reads container metadata: under the image's
+        // fault policy, like any other read.
+        let table = self.run(py, |volumes| Ok(volume_table(volumes.image())))?;
+        let rows = PyList::empty(py);
+        for volume in table.volumes() {
+            let row = PyDict::new(py);
+            row.set_item("number", volume.number)?;
+            row.set_item("name", volume.name())?;
+            row.set_item("id", &volume.node.id)?;
+            row.set_item("volume_key", &volume.volume_key)?;
+            row.set_item("role", wire_name(&volume.role)?)?;
+            row.set_item("filesystem", volume.filesystem())?;
+            row.set_item("size", volume.size)?;
+            row.set_item("title", volume.title.as_deref())?;
+            row.set_item("container", volume.container)?;
+            row.set_item("member_of", volume.member_of)?;
+            row.set_item("browsable", volume.browsable())?;
+            rows.append(row)?;
+        }
+        Ok(rows)
     }
 
     /// The entries of the image root: its volumes.

@@ -20,6 +20,8 @@ use crate::{
         types::{
             options_object, parse_address, parse_host_path, parse_json_text, Address, HostPath,
         },
+        volume_names::VolumeNames,
+        workspace::Evidence,
         CliError, Output,
     },
     core::{
@@ -109,11 +111,11 @@ pub struct RunArgs {
     #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// Target ID from `analyze ls`, such as `linux@part:2` for a system or `app.chrome@part:3/Users/alice/…` for a detector target. Omitting both this option and `--file` selects the entire evidence item.
+    /// Target from `analyze ls`: its ID, such as `linux@part:2` for a system or `app.chrome@part:3/Users/alice/…` for a detector target, or its address (`path`), such as `/nas/p2`. Omitting both this option and `--file` selects the entire evidence item.
     #[arg(
-        help = "目标（analyze ls 返回的目标 ID：系统如 linux@part:2，探测器找到的目标如 app.chrome@part:3/Users/alice/…）；与 --file 都省略时为整个检材"
+        help = "目标（analyze ls 返回的目标 ID，如 linux@part:2、app.chrome@part:3/Users/alice/…；或它的地址 path，如 /nas/p2）；与 --file 都省略时为整个检材"
     )]
-    #[arg(long, value_name = "目标ID", conflicts_with = "file")]
+    #[arg(long, value_name = "目标", conflicts_with = "file")]
     pub target: Option<String>,
     /// Input file for a file-level analyzer.
     #[arg(help = "文件级分析器的目标文件")]
@@ -189,9 +191,10 @@ pub async fn analyze(exec: &Exec, args: AnalyzeArgs) -> Result<Output, CliError>
             };
             let mut value = json!({});
             if let Some(evidence) = evidence {
-                let targets = scheduler::sched_targets_list(exec.state(), evidence.image_id)
-                    .await
-                    .map_err(operation("sched_targets_list"))?;
+                let targets =
+                    scheduler::sched_targets_list(exec.state(), evidence.image_id.clone())
+                        .await
+                        .map_err(operation("sched_targets_list"))?;
                 // What runs on each target: the evidence first, then every
                 // identified system and found target.
                 let runs_on = |scope: AnalyzerScope, kind: &str| -> Vec<&str> {
@@ -205,16 +208,19 @@ pub async fn analyze(exec: &Exec, args: AnalyzeArgs) -> Result<Output, CliError>
                         .map(|function| function.function.as_str())
                         .collect()
                 };
+                let names = VolumeNames::of_evidence(exec, &evidence.image_id).await;
                 let mut listed = vec![json!({
                     "kind": EVIDENCE_TARGET,
                     "id": "",
                     "label": evidence.alias,
                     "parent": null,
                     "root": "",
+                    "path": format!("/{}", evidence.alias),
                     "analyzers": runs_on(AnalyzerScope::Evidence, EVIDENCE_TARGET),
                 })];
                 for target in &targets {
                     let mut entry = serde_json::to_value(target)?;
+                    entry["path"] = json!(target_address(&evidence.alias, &names, &target.id));
                     entry["analyzers"] = json!(runs_on(AnalyzerScope::Target, &target.kind));
                     listed.push(entry);
                 }
@@ -250,6 +256,11 @@ pub async fn analyze(exec: &Exec, args: AnalyzeArgs) -> Result<Output, CliError>
                     None,
                 ),
             };
+            // A target is named by its ID or by the address it lies at.
+            let mut run = run;
+            if let Some(address) = run.target.clone().filter(|target| target.starts_with('/')) {
+                run.target = Some(target_at(exec, &evidence, &address).await?);
+            }
             let mut options = match run.options_json.as_deref() {
                 Some(text) => match parse_json_text(text)? {
                     Value::Object(object) => object,
@@ -372,6 +383,49 @@ pub async fn analyze(exec: &Exec, args: AnalyzeArgs) -> Result<Output, CliError>
     }
 }
 
+/// The address of the target `id`: where a system's root lies, the directory
+/// a detector found. Its ID says its place: `<kind>@<volume key>[/<path>]`.
+fn target_address(alias: &str, names: &VolumeNames, id: &str) -> Option<String> {
+    let (_, place) = id.split_once('@')?;
+    let (key, path) = place.split_once('/').unwrap_or((place, ""));
+    let volume = names.volume_address(alias, key)?;
+    Some(if path.is_empty() {
+        volume
+    } else {
+        format!("{volume}/{path}")
+    })
+}
+
+/// The ID of the target of `evidence` whose address is `address`.
+async fn target_at(exec: &Exec, evidence: &Evidence, address: &str) -> Result<String, CliError> {
+    let targets = crate::commands::extensions::task_scheduler::sched_targets_list(
+        exec.state(),
+        evidence.image_id.clone(),
+    )
+    .await
+    .map_err(operation("sched_targets_list"))?;
+    let names = VolumeNames::of_evidence(exec, &evidence.image_id).await;
+    let wanted = address.trim_end_matches('/');
+    let mut known = Vec::new();
+    for target in &targets {
+        let Some(path) = target_address(&evidence.alias, &names, &target.id) else {
+            continue;
+        };
+        if path.eq_ignore_ascii_case(wanted) {
+            return Ok(target.id.clone());
+        }
+        known.push(format!("{path}（{}）", target.label));
+    }
+    Err(CliError::new(
+        "notFound",
+        if known.is_empty() {
+            format!("{address} 不是分析目标：检材上还没有识别出系统或目标")
+        } else {
+            format!("{address} 不是分析目标；目标：{}", known.join("、"))
+        },
+    ))
+}
+
 /// `analyze try`: the analyzer's records from a scratch case, addressed like
 /// `results rows`.
 async fn try_package(exec: &Exec, args: TryArgs) -> Result<Output, CliError> {
@@ -387,14 +441,15 @@ async fn try_package(exec: &Exec, args: TryArgs) -> Result<Output, CliError> {
     )
     .await
     .map_err(|error| operation("analyze try")(crate::app::error::AppError::from(error)))?;
+    let names = crate::cli::volume_names::VolumeNames::of_evidence(exec, &evidence.image_id).await;
     let mut records = Vec::new();
     for page in &outcome.pages {
         let files = file_fields(&page.columns);
         let mut value = serde_json::to_value(page)?;
         if let Some(items) = value["items"].as_array_mut() {
             for item in items {
-                address_sources(&mut item["sources"], &evidence.alias);
-                address_file_values(&mut item["values"], &files, &evidence.alias);
+                address_sources(&mut item["sources"], &evidence.alias, &names);
+                address_file_values(&mut item["values"], &files, &evidence.alias, &names);
             }
         }
         if let Some(object) = value.as_object_mut() {

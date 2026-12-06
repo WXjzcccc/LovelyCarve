@@ -67,7 +67,7 @@ CLI 使用 `unlock --scheme veracrypt`：
 
 ```text
 lovelycarve-cli -C "<案件目录>" unlock /vc --scheme veracrypt --password "@<密码文件>" --keyfile "<密钥文件>" --keyfile "<密钥文件夹>"
-lovelycarve-cli -C "<案件目录>" unlock /disk/part:2 --scheme veracrypt --header system --password "@<密码文件>"
+lovelycarve-cli -C "<案件目录>" unlock /disk/p2 --scheme veracrypt --header system --password "@<密码文件>"
 lovelycarve-cli -C "<案件目录>" unlock /vc --scheme veracrypt --header backup --prf sha512 --pim 500 --password "@<密码文件>"
 ```
 

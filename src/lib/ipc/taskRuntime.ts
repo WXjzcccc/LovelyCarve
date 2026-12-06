@@ -66,9 +66,10 @@ export type TaskCount =
 
 /**
  * Rust `TaskLabel`. Result values shown verbatim: platform ID, vendor name, evidence type,
- * encryption scheme, algorithm, and archive member.
+ * encryption scheme, algorithm, archive member, and the number of the volume worked on (`N` of
+ * `p<N>`).
  */
-export type TaskLabel = 'platform' | 'platformName' | 'evidenceType' | 'scheme' | 'cipher' | 'item' | 'runId';
+export type TaskLabel = 'platform' | 'platformName' | 'evidenceType' | 'scheme' | 'cipher' | 'item' | 'runId' | 'volume';
 
 export type TaskFlag = 'truncated' | 'persisted' | 'reused' | 'backup';
 

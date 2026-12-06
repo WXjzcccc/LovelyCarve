@@ -48,13 +48,11 @@ pub fn source_chain(
     let mut session = FsSession::new(image);
     let mut ancestors = Vec::new();
     if root != "root" {
-        let parent = if root.starts_with("host-docker:") {
-            Some("host-docker:".to_owned())
-        } else if let Some(rest) = root.strip_prefix("lvm:") {
-            rest.split(':').next().map(|part| format!("part:{part}"))
-        } else {
-            None
-        };
+        // Every volume is listed at the evidence root; a Docker container
+        // below the Docker group.
+        let parent = root
+            .starts_with("host-docker:")
+            .then(|| "host-docker:".to_owned());
         let mut parent_id = "root".to_owned();
         for id in parent.into_iter().chain(std::iter::once(root.to_owned())) {
             let node = session

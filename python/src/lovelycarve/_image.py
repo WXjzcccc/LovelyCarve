@@ -62,8 +62,10 @@ class Image:
             # Folders and archives have no partitions: their one root is the source.
             self._logical = not info["partitions"]
             partitions = {partition["id"]: partition for partition in info["partitions"]}
+            table = {row["id"]: row for row in self._native.volume_table()}
             self._volumes = tuple(
-                Volume._of(self, entry, partitions) for entry in self._native.roots()
+                Volume._of(self, entry, partitions, table.get(entry.id))
+                for entry in self._native.roots()
             )
         except BaseException:
             self._native.close()
@@ -103,25 +105,26 @@ class Image:
 
     @property
     def volumes(self) -> tuple[Volume, ...]:
-        """The entries of the image root: partitions, logical volumes found at
-        the root, or the single root of an archive or folder."""
+        """The entries of the image root: every volume side by side, named
+        ``p<N>`` (the partition table's entries, then the logical volumes, APFS
+        volumes and snapshots their containers hold), or the single root of an
+        archive or folder."""
         return self._volumes
 
     def volume(self, key: str) -> Volume:
-        """The volume with the ID ``key`` (``part:2``), or else the one volume
-        named ``key``. A locked partition listed as ``unsupported:N`` also
-        answers to ``part:N``."""
+        """The volume ``key`` names: ``p3`` as the image root lists it (also
+        written ``P3``, ``分区3`` or ``分区 3``), or the ID of its root entry
+        (``part:3``, ``lvm:2:0``). A locked partition listed as
+        ``unsupported:N`` also answers to ``part:N``."""
+        number = _volume_number(key)
         for volume in self._volumes:
-            number = volume.id.removeprefix("unsupported:")
-            if volume.id == key or (number != volume.id and key == f"part:{number}"):
+            if number is not None and volume.number == number:
                 return volume
-        named = [volume for volume in self._volumes if volume.name == key]
-        if len(named) == 1:
-            return named[0]
-        ids = ", ".join(volume.id for volume in (named or self._volumes))
-        if named:
-            raise ValueError(f"several volumes are named {key!r}; choose by ID: {ids}")
-        raise KeyError(f"no volume {key!r}; volumes: {ids}")
+            partition = volume.id.removeprefix("unsupported:")
+            if volume.id == key or (partition != volume.id and key == f"part:{partition}"):
+                return volume
+        names = ", ".join(volume.name for volume in self._volumes)
+        raise KeyError(f"no volume {key!r}; volumes: {names}")
 
     @property
     def root(self) -> Path:
@@ -177,28 +180,44 @@ def _partition_number(node_id: str) -> int | None:
     return None
 
 
-class Volume:
-    """A volume of an image: a partition, a logical volume found at the image
-    root, or the root of an archive or folder. ``volume / "a/b"`` builds a
-    :class:`Path` from its root."""
+def _volume_number(name: str) -> int | None:
+    """``N`` of a volume name ``p<N>``, also written ``P<N>``, ``分区N`` or
+    ``分区 N``."""
+    for prefix in ("p", "P", "分区"):
+        if name.startswith(prefix):
+            digits = name[len(prefix) :].lstrip()
+            return int(digits) if digits.isascii() and digits.isdigit() else None
+    return None
 
-    __slots__ = ("_image", "_entry", "_partition", "_chain", "_root")
+
+class Volume:
+    """A volume of an image: a partition, a logical volume, an APFS volume or
+    snapshot, each named ``p<N>`` at the image root, or the root of an archive
+    or folder. ``volume / "a/b"`` builds a :class:`Path` from its root."""
+
+    __slots__ = ("_image", "_entry", "_partition", "_row", "_chain", "_root")
 
     _image: Image
     _entry: _native.Entry
     _partition: dict[str, Any] | None
+    _row: dict[str, Any] | None
     _chain: Chain
     _root: Path
 
     @classmethod
     def _of(
-        cls, image: Image, entry: _native.Entry, partitions: dict[int, dict[str, Any]]
+        cls,
+        image: Image,
+        entry: _native.Entry,
+        partitions: dict[int, dict[str, Any]],
+        row: dict[str, Any] | None,
     ) -> Volume:
         volume = object.__new__(cls)
         volume._image = image
         volume._entry = entry
         number = _partition_number(entry.id)
         volume._partition = partitions.get(number) if number is not None else None
+        volume._row = row
         volume._chain = ((entry.name, entry.id),)
         volume._root = Path._make(volume, (), keep=(volume._chain, entry))
         return volume
@@ -215,15 +234,37 @@ class Volume:
 
     @property
     def name(self) -> str:
+        """``p<N>``, the volume's name at the image root; the root of an
+        archive or folder is named after its source."""
         return self._entry.name
+
+    @property
+    def number(self) -> int | None:
+        """``N`` of ``p<N>``; ``None`` for the root of an archive or folder."""
+        return self._row["number"] if self._row is not None else None
+
+    @property
+    def title(self) -> str | None:
+        """The name its own metadata gives the volume: a partition label, a
+        volume group, a logical volume or an APFS volume name."""
+        return self._row["title"] if self._row is not None else self.label
+
+    @property
+    def container(self) -> int | None:
+        """The number of the volume that holds it: the LVM partition of a
+        logical volume, the APFS container of an APFS volume."""
+        return self._row["container"] if self._row is not None else None
 
     @property
     def filesystem(self) -> str | None:
         """The filesystem or container, such as ``ntfs``, ``ext4``, ``fat12``,
-        ``apfscontainer``, ``bitlocker`` or ``zip``; ``None`` when unknown."""
+        ``lvm``, ``apfs``, ``apfscontainer``, ``bitlocker`` or ``zip``;
+        ``None`` when unknown."""
         if self._partition is not None:
             kind = self._partition["kind"]
             return None if kind == "unknown" else kind
+        if self._row is not None:
+            return self._row["filesystem"] or None
         if self._image._logical:
             return self._image.format
         return self.id.partition(":")[0]
@@ -240,8 +281,10 @@ class Volume:
 
     @property
     def size(self) -> int | None:
-        """Length in bytes of a partition."""
-        return self._partition["length"] if self._partition is not None else None
+        """Length in bytes of a partition or a logical volume."""
+        if self._partition is not None:
+            return self._partition["length"]
+        return self._row["size"] if self._row is not None else None
 
     @property
     def guid(self) -> uuid.UUID | None:
@@ -287,9 +330,10 @@ class Volume:
 
     def _byte_range(self) -> tuple[int, int]:
         offset = self.offset
-        if offset is None or self.size is None:
+        size = self._partition["length"] if self._partition is not None else None
+        if offset is None or size is None:
             raise io.UnsupportedOperation(f"volume {self.id} is not a byte range of the image")
-        return offset, self.size
+        return offset, size
 
     def read(self, offset: int, size: int) -> bytes:
         """At most ``size`` (up to 64 MiB) raw bytes of the partition at

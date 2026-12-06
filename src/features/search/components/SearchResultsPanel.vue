@@ -72,7 +72,7 @@
               <SearchTaskFeedback :selected-task="selectedTask" :hash-run="hashRun" :hash-outcome="mergeSame ? hashOutcome : null" @cancel-hash="cancelHash" />
               <SearchHitTable ref="hitTable" :hits="hits" :hits-total="hitsTotal" :loading-hits="loadingHits" :selected-running="selectedRunning"
                 :narrowed="narrowed" :read-error="hitsError" :selected-hit-seq="selectedHitSeq" :locating="locating" :context-key="`${imageId}:${selectedSearchId}`"
-                :view="view" :patterns="selectedTask.patterns" :sort="sort" :sortable="!selectedRunning && !loadingHits"
+                :view="view" :patterns="selectedTask.patterns" :sort="sort" :sortable="!selectedRunning && !loadingHits" :volume-label="volumes.labelOf"
                 @select="selectedHitSeq = $event" @open="openHit" @copy-link="copyHitLink" @load-through="ensureHitsThrough" @clear-filter="clearAllFilters"
                 @focus-query="queryBar?.focusInput()" @sort="query.toggleSort" @show-file="query.showFile" @only-pattern="onlyPattern"
                 @search-text="searchText" />

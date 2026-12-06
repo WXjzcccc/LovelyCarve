@@ -102,7 +102,7 @@
               class="name-text"
               :title="fullPathOf(vi.item)"
               :class="{ 'is-dir': vi.item.kind === 'dir' }"
-            >{{ vi.item.name }}</span>
+            >{{ vi.item.parent_id == null ? rootEntryLabel(vi.item, tr) : vi.item.name }}</span>
             <span v-if="deepsearch && !pathColumnVisible && parentPathOf(vi.item)" class="name-parent" :title="fullPathOf(vi.item)">{{ parentPathOf(vi.item) }}</span>
             <span
               v-if="vi.item.link_target"
@@ -251,6 +251,7 @@ import { extOf, kindLabel, formatBytes, rowKeyOf, type ColumnDef, type DiskFsNod
 import { FLAT_SERVER_FILTER_COLUMNS } from '../model/flatQuery';
 import { ftypeCellText, ftypeTitle } from '../model/derivedData';
 import { TAG_STYLE, type FileTag } from '../model/tags';
+import { rootEntryLabel } from '../../../lib/models/volumeNames';
 import { formatTimestamp } from '../../../utils/time';
 import type { FsTypeIdent, StoredDigest } from '../../../lib/ipc/fs/derived';
 

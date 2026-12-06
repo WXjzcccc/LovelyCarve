@@ -9,8 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use parking_lot::{Condvar, Mutex};
 
 use super::*;
-use crate::core::evidence::image::{find_partition, Traced};
-use crate::core::filesystem::volumes::lvm::LvmVolume;
+use crate::core::evidence::image::Traced;
 
 /// Most threads that list directories at once.
 const MAX_LISTERS: usize = 8;
@@ -72,27 +71,25 @@ fn list_ahead<L: FnMut(&str) -> Listing, T>(
 
 /// How many threads list the directories of `volume_key`.
 ///
-/// More than one for ext and XFS volumes, and for LVM partitions whose logical
-/// volumes hold no other file system: a listing reads a few metadata blocks
-/// here and there and spends the rest on decoding them (in an E01 with large
-/// chunks, on decompressing the chunks that hold them), and a thread opens
-/// such a volume at almost no cost: ext with what the session keeps of it, XFS
-/// by reading its superblock and root inode.
+/// More than one for ext and XFS volumes, partitions and logical volumes
+/// alike: a listing reads a few metadata blocks here and there and spends the
+/// rest on decoding them (in an E01 with large chunks, on decompressing the
+/// chunks that hold them), and a thread opens such a volume at almost no cost:
+/// ext with what the session keeps of it, XFS by reading its superblock and
+/// root inode.
 fn listing_threads(image: &Arc<EvidenceSession>, volume_key: &str) -> usize {
     if image.is_live() {
         return 1;
     }
-    let lists_ahead = |kind| matches!(kind, PartitionKind::Ext4 | PartitionKind::Xfs);
-    let listed_ahead = volume_key
-        .strip_prefix("part:")
-        .and_then(|number| find_partition(image, number).ok())
-        .is_some_and(|partition| match partition.kind {
-            // Every logical volume is walked with the partition.
-            PartitionKind::Lvm => LvmVolume::open(image, partition).is_ok_and(|lvm| {
-                let mut kinds = lvm.logical_volumes.iter().map(|volume| volume.kind);
-                kinds.all(|kind| !holds_files(kind) || lists_ahead(kind))
-            }),
-            kind => lists_ahead(kind),
+    let listed_ahead = crate::core::filesystem::volume_table::volume_table(image)
+        .by_key(volume_key)
+        .is_some_and(|volume| {
+            matches!(volume.kind, PartitionKind::Ext4 | PartitionKind::Xfs)
+                && matches!(
+                    volume.role,
+                    crate::core::filesystem::volume_table::VolumeRole::Partition
+                        | crate::core::filesystem::volume_table::VolumeRole::LogicalVolume
+                )
         });
     if listed_ahead {
         std::thread::available_parallelism()

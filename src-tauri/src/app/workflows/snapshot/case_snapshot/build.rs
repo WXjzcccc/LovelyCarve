@@ -4,6 +4,8 @@ use crate::core::casework::case::snapshot_ref;
 use crate::core::catalog::volume_index::{self, IndexOutput, IndexSource, VolumeIndex};
 use crate::core::common::ids::VolumeKey;
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::volume_table::volume_table;
+use crate::task_manager::TaskLabel;
 
 /// Background build (or reuse) of one volume's index. Fire-and-forget;
 /// publishes the result into the active case.
@@ -35,6 +37,22 @@ pub(crate) fn spawn_volume_snapshot(
         task.set_automatic();
     }
     tokio::spawn(async move {
+        // The task center names the volume by its number.
+        let session = Arc::clone(&image);
+        let key = volume_key.to_string();
+        let number = tokio::task::spawn_blocking(move || {
+            volume_table(&session)
+                .by_key(&key)
+                .map(|volume| volume.number)
+        })
+        .await;
+        match number {
+            Ok(Some(number)) => task.update(|view| {
+                view.labels.insert(TaskLabel::Volume, number.to_string());
+            }),
+            Ok(None) => {}
+            Err(error) => tracing::warn!("case: volume number of {volume_key}: {error}"),
+        }
         run_volume_snapshot(
             &app,
             &active_case,

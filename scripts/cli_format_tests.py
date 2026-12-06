@@ -85,13 +85,13 @@ def test_vmfs(cli, root):
             output = root / f"vmfs{version}-small.txt"
             rows = cli.results([
                 add(fixtures / f"vmfs{version}.bin"),
-                ls("directory", "/ev/part:0/directory"),
+                ls("directory", "/ev/p0/directory"),
                 cat("read", at(path_id("vmfs:part:0:", "/directory/file100"))),
-                cat("large", "/ev/part:0/large-flat.vmdk", 117 << 30, 512),
-                cat("hole", "/ev/part:0/large-flat.vmdk", 0, 513),
-                request("stat", "stat", "/ev/part:0/large-flat.vmdk"),
-                digest("hash", "/ev/part:0/small"),
-                export("export", "/ev/part:0/small", output),
+                cat("large", "/ev/p0/large-flat.vmdk", 117 << 30, 512),
+                cat("hole", "/ev/p0/large-flat.vmdk", 0, 513),
+                request("stat", "stat", "/ev/p0/large-flat.vmdk"),
+                digest("hash", "/ev/p0/small"),
+                export("export", "/ev/p0/small", output),
             ])
             assert opened(rows)["partitions"][0]["kind"] == "vmfs", rows["open"]
             assert names(rows["directory"]) == {f"file{index}" for index in range(1, 101)}
@@ -105,7 +105,7 @@ def test_vmfs(cli, root):
             for suffix in ["d", "l", "ld"]:
                 view = cli.results([
                     add(fixtures / f"vmfs{version}{suffix}.bin"),
-                    ls("root", "/ev/part:0"),
+                    ls("root", "/ev/p0"),
                 ])
                 assert opened(view)["partitions"][0]["kind"] == "vmfs"
                 assert {".fdc.sf", ".pbc.sf", ".sbc.sf"} <= names(view["root"])
@@ -125,9 +125,9 @@ def test_vmfs(cli, root):
             roots = cli.json(*scope, "ls", path)
             assert [(item["id"], item["kind"]) for item in roots["items"]] == [("part:0", "dir"), ("unsupported:1", "unallocated")], roots
             volumes = cli.json(*scope, "volumes", path)
-            assert [item["memberOf"] for item in volumes["items"]] == [None, f"{path}/part:0"], volumes
-            assert cli.run(*scope, "cat", f"{path}/part:0/.fdc.sf", "--length", "32", binary=True).stdout.hex() == descriptor_prefix
-            cli.run(*scope, "cat", f"{path}/part:1/.fdc.sf", "--length", "32", expected=1)
+            assert [item["memberOf"] for item in volumes["items"]] == [None, f"{path}/p0"], volumes
+            assert cli.run(*scope, "cat", f"{path}/p0/.fdc.sf", "--length", "32", binary=True).stdout.hex() == descriptor_prefix
+            cli.run(*scope, "cat", f"{path}/p1/.fdc.sf", "--length", "32", expected=1)
     finally:
         cli.run(*scope, "case", "close")
     print("VMFS CLI oracle passed: native paths, sparse reads, hash, export and two-image assembly")
@@ -153,13 +153,13 @@ def test_hpfs(cli, root):
         exported = root / f"hpfs-{index}-payload.bin"
         rows = cli.results([
             add(source),
-            ls("tree", "/ev/part:0/TREE", "--limit", 1000),
+            ls("tree", "/ev/p0/TREE", "--limit", 1000),
             cat("read", at(path_id("hpfs:part:0:", "/Read Me.txt"))),
-            cat("casefold", "/ev/part:0/TREE/item 0512.txt"),
-            cat("range", "/ev/part:0/payload.bin", 509, 1027),
-            request("stat", "stat", "/ev/part:0/Read Me.txt"),
-            digest("hash", "/ev/part:0/payload.bin"),
-            export("export", "/ev/part:0/payload.bin", exported),
+            cat("casefold", "/ev/p0/TREE/item 0512.txt"),
+            cat("range", "/ev/p0/payload.bin", 509, 1027),
+            request("stat", "stat", "/ev/p0/Read Me.txt"),
+            digest("hash", "/ev/p0/payload.bin"),
+            export("export", "/ev/p0/payload.bin", exported),
         ])
         assert opened(rows)["partitions"][0]["kind"] == "hpfs"
         assert names(rows["tree"]) == {f"Item {n:04}.txt" for n in range(513)}
@@ -189,16 +189,16 @@ def test_vxfs(cli, root):
         expected = b"D" * block_size + bytes(block_size) + b"I" * (block_size - 19)
         rows = cli.results([
             add(source),
-            ls("root", "/ev/part:0"),
-            ls("dir", "/ev/part:0/dir"),
+            ls("root", "/ev/p0"),
+            ls("dir", "/ev/p0/dir"),
             cat("tiny", at(path_id("vxfs:part:0:", "/tiny"))),
-            cat("link", "/ev/part:0/link"),
-            cat("far", "/ev/part:0/dir/large", (5 << 30) + block_size - 2, 10),
-            cat("linear", "/ev/part:0/linear", 2 * block_size - 3, 10),
-            request("stat", "stat", "/ev/part:0/tiny"),
-            request("alias", "stat", "/ev/part:0/dir/alias"),
-            digest("hash", "/ev/part:0/linear"),
-            export("export", "/ev/part:0/linear", exported),
+            cat("link", "/ev/p0/link"),
+            cat("far", "/ev/p0/dir/large", (5 << 30) + block_size - 2, 10),
+            cat("linear", "/ev/p0/linear", 2 * block_size - 3, 10),
+            request("stat", "stat", "/ev/p0/tiny"),
+            request("alias", "stat", "/ev/p0/dir/alias"),
+            digest("hash", "/ev/p0/linear"),
+            export("export", "/ev/p0/linear", exported),
         ])
         assert opened(rows)["partitions"][0]["kind"] == "vxfs"
         assert names(rows["root"]) == {"tiny", "dir", "link", "linear", "empty"}
@@ -233,15 +233,15 @@ def test_aix_jfs(cli, root):
         payload = b"A" * 4096 + bytes(7 * 4096) + b"Z" * 4096
         rows = cli.results([
             add(image),
-            ls("root", "/ev/part:0"),
-            ls("dir", "/ev/part:0/dir"),
+            ls("root", "/ev/p0"),
+            ls("dir", "/ev/p0/dir"),
             cat("tiny", at(path_id("aixjfs:part:0:", "/tiny"))),
-            cat("link", "/ev/part:0/link"),
-            cat("group", "/ev/part:0/dir/follow"),
-            cat("far", "/ev/part:0/double", 1025 * 4096 - 2, 10),
-            request("stat", "stat", "/ev/part:0/dir/alias"),
-            digest("hash", "/ev/part:0/single"),
-            export("export", "/ev/part:0/single", exported),
+            cat("link", "/ev/p0/link"),
+            cat("group", "/ev/p0/dir/follow"),
+            cat("far", "/ev/p0/double", 1025 * 4096 - 2, 10),
+            request("stat", "stat", "/ev/p0/dir/alias"),
+            digest("hash", "/ev/p0/single"),
+            export("export", "/ev/p0/single", exported),
         ])
         assert opened(rows)["partitions"][0]["kind"] == "aixjfs"
         assert names(rows["root"]) == {"tiny", "dir", "single", "double", "link", "longlink"}
@@ -262,7 +262,7 @@ def test_unixware_bfs(cli, root):
     fixtures = VENDOR / "unixware-bfs-reader/tests/fixtures"
     empty = root / "bfs-empty.img"
     empty.write_bytes(zlib.decompress((fixtures / "util-linux-empty.zlib").read_bytes()))
-    rows = cli.results([add(empty), ls("root", "/ev/part:0")])
+    rows = cli.results([add(empty), ls("root", "/ev/p0")])
     assert opened(rows)["partitions"][0]["kind"] == "unixwarebfs"
     assert names(rows["root"]) == set()
 
@@ -302,16 +302,16 @@ def test_unixware_bfs(cli, root):
         output = root / f"{source.stem}-export.bin"
         rows = cli.results([
             add(source),
-            ls("root", "/ev/part:0"),
+            ls("root", "/ev/p0"),
             cat("alias", at(path_id("unixwarebfs:part:0:", "/unix.old"))),
-            cat("long", "/ev/part:0/1234567890.dat"),
-            cat("range", "/ev/part:0/unix", 509, 522),
-            cat("tail", "/ev/part:0/unix", len(payload) - 4, 50),
-            cat("empty", "/ev/part:0/empty"),
-            request("stat", "stat", "/ev/part:0/unix"),
-            request("alias_stat", "stat", "/ev/part:0/unix.old"),
-            digest("hash", "/ev/part:0/unix"),
-            export("export", "/ev/part:0/unix", output),
+            cat("long", "/ev/p0/1234567890.dat"),
+            cat("range", "/ev/p0/unix", 509, 522),
+            cat("tail", "/ev/p0/unix", len(payload) - 4, 50),
+            cat("empty", "/ev/p0/empty"),
+            request("stat", "stat", "/ev/p0/unix"),
+            request("alias_stat", "stat", "/ev/p0/unix.old"),
+            digest("hash", "/ev/p0/unix"),
+            export("export", "/ev/p0/unix", output),
         ])
         parts = {p["id"]: p for p in opened(rows)["partitions"]}
         assert parts[0]["kind"] == "unixwarebfs"
@@ -358,7 +358,7 @@ def test_xdvdfs(cli, root):
             disk.seek(base)
             disk.write(volume)
         game = int(has_video)
-        path = f"/ev/part:{game}"
+        path = f"/ev/p{game}"
         output = root / f"{name}-frame.bin"
         commands = [
             add(source),
@@ -372,7 +372,7 @@ def test_xdvdfs(cli, root):
             export("export", f"{path}/Textures/Frame.bin", output),
         ]
         if has_video:
-            commands += [cat("video", "/ev/part:0/PAYLOAD.BIN")]
+            commands += [cat("video", "/ev/p0/PAYLOAD.BIN")]
         rows = cli.results(commands)
         parts = {p["id"]: p for p in opened(rows)["partitions"]}
         assert parts[game]["kind"] == "xdvdfs" and parts[game]["startLba"] * opened(rows)["sectorSize"] == base
@@ -438,7 +438,7 @@ def test_fatx(cli, root):
             sources.append((disk, 0, offset, length, "Xbox 360 Memory Unit"))
 
     for source, partition, base, length, label in sources:
-        address = f"/ev/part:{partition}"
+        address = f"/ev/p{partition}"
         exported = root / f"{source.stem}-export.bin"
         rows = cli.results([
             add(source),
@@ -486,7 +486,7 @@ def test_mfs(cli, root):
             source.write_bytes(apm + volume)
             sources.append((source, base, len(volume)))
 
-    address = "/ev/part:0"
+    address = "/ev/p0"
     entry = at(path_id("mfs:part:0:", "/Résumé"))
     resource_only = f"{address}/Only Resource"
     for source, base, length in sources:
@@ -565,12 +565,12 @@ def test_littlefs(cli, root):
         output = root / f"{source.stem}.bin"
         rows = cli.results([
             add(source),
-            ls("root", "/ev/part:0"),
-            ls("split", "/ev/part:0/Split"),
-            cat("inline", "/ev/part:0/tiny"),
-            cat("byte-name", "/ev/part:0/Logs/odd-%FF"),
+            ls("root", "/ev/p0"),
+            ls("split", "/ev/p0/Split"),
+            cat("inline", "/ev/p0/tiny"),
+            cat("byte-name", "/ev/p0/Logs/odd-%FF"),
             cat("range", entry, 4291, 6987),
-            cat("empty", "/ev/part:0/Logs/Nested/EmptyLater"),
+            cat("empty", "/ev/p0/Logs/Nested/EmptyLater"),
             digest("hash", entry),
             export("export", entry, output),
         ])
@@ -615,9 +615,9 @@ def test_spiffs(cli, root):
         output = root / f"{source.stem}.bin"
         rows = cli.results([
             add(source),
-            ls("root", "/ev/part:0"),
-            cat("read", f"/ev/part:0/{name}", 24991, 14087),
-            cat("empty", "/ev/part:0/%2Fempty"),
+            ls("root", "/ev/p0"),
+            cat("read", f"/ev/p0/{name}", 24991, 14087),
+            cat("empty", "/ev/p0/%2Fempty"),
             request("stat", "stat", entry),
             digest("hash", entry),
             export("export", entry, output),
@@ -667,7 +667,7 @@ def test_hammer(cli, root):
     live = bytes((i * 17 + i // 47) % 256 for i in range(16384))
     old = bytes((i * 49 + i // 71) % 256 for i in range(16384))
     tail = bytes(32768) + b"HAMMER sparse tail"
-    address = "/ev/part:0"
+    address = "/ev/p0"
     snapshot = f"{address}/@snapshots/0000000100000001"
     for name, base in (("v7-empty", 0), ("v1-content", 0), ("v7-content", 4096)):
         source = root / f"hammer-{name}.img"
@@ -723,7 +723,7 @@ def test_hammer(cli, root):
 def test_hammer2(cli, root):
     fixtures = VENDOR / "hammer2-reader/tests/fixtures"
     payload = bytes((n * 17 + n // 51) % 256 for n in range(196613))
-    address = "/ev/part:0"
+    address = "/ev/p0"
     for name in ("lz4", "zlib", "mirror", "v1", "snapshot", "mbr"):
         base = 4096 if name == "mbr" else 0
         source = root / f"hammer2-{name}.img"
@@ -770,7 +770,7 @@ def test_hammer2(cli, root):
 
 def test_gfs1(cli, root):
     fixtures = VENDOR / "gfs1-reader/tests/fixtures"
-    address = "/ev/part:0"
+    address = "/ev/p0"
     for block, sparse, base, expected_hash in (
         (512, 42, 0, "11a0adc308355c21cc464bbf3f1ad6860838fc19ca38b3cd164213a69fd20e37"),
         (4096, 520, 4096, "30b1d0589647cd7829b5ed17b747edd101f3973cc5c6932f7f5a9d9e47f2dc9b"),
@@ -815,7 +815,7 @@ def test_gfs1(cli, root):
 
 def test_reiser4(cli, root):
     fixtures = VENDOR / "reiser4-reader/tests/fixtures"
-    volume = "/ev/part:0"
+    volume = "/ev/p0"
     expected_hash = "1ba2c07e284591e221fc293083eba7ea89a5be0000de60ff9792026f1fbda751"
     payload = bytes((n * 31 + n // 211) % 256 for n in range(11113))
     path = "/nested/native-long-name-for-hash.bin"
@@ -884,7 +884,7 @@ def test_reiser4(cli, root):
 def test_ocfs1(cli, root):
     fixture = VENDOR / "ocfs1-reader/tests/fixtures/oraclecfs-12.zlib"
     raw = zlib.decompress(fixture.read_bytes())
-    volume = "/ev/part:0"
+    volume = "/ev/p0"
     path = "/archive/archive-file.dbf"
     entry = at(path_id("ocfs1:part:0:", path))
     chunk = 131072
@@ -938,7 +938,7 @@ def write_partition_image(source, volume_bytes, base, partition_type):
 
 def test_qnx_etfs(cli, root):
     fixtures = VENDOR / "qnx-reader/tests/fixtures"
-    volume = "/ev/part:0"
+    volume = "/ev/p0"
     for label, base in (("nfi-etfs-old", 0), ("nfi-etfs", 4096), ("nfi-etfs-transactions", 0)):
         volume_bytes = zlib.decompress((fixtures / f"{label}.zlib").read_bytes())
         source = root / f"{label}.img"
@@ -988,7 +988,7 @@ def test_qnx_efs(cli, root):
     unit = 131072
     relocated = bytearray(original[unit:2 * unit] + original[:unit] + original[2 * unit:])
     struct.pack_into("<H", relocated, unit + 52, 1)
-    volume = "/ev/part:0"
+    volume = "/ev/p0"
     for label, volume_bytes, base in (("native", original, 0), ("relocated", relocated, 4096)):
         source = root / f"qnx-efs-{label}.img"
         write_partition_image(source, volume_bytes, base, 0x77)
@@ -1031,9 +1031,9 @@ def test_formats(cli, root):
     for fixture_name in ("synthetic.enc", "synthetic-bgn.enc"):
         rows = cli.results([
             add(FIRMWARE / fixture_name),
-            ls("list", "/ev/part:0"),
+            ls("list", "/ev/p0"),
             cat("read", at(firmware_node), 11, 93),
-            digest("hash", "/ev/part:0/hello"),
+            digest("hash", "/ev/p0/hello"),
         ])
         assert opened(rows)["sourceFormat"] == "firmware" and opened(rows)["sectorSize"] == 1
         assert rows["list"]["items"][0]["name"] == "hello"
@@ -1053,9 +1053,9 @@ def test_formats(cli, root):
     for minifs_path in (minifs_fixture, minifs_wrapped):
         rows = cli.results([
             add(minifs_path),
-            ls("list", "/ev/part:0"),
+            ls("list", "/ev/p0"),
             cat("read", at(minifs_node), 65530, 100),
-            digest("hash", "/ev/part:0/web/js/app.js"),
+            digest("hash", "/ev/p0/web/js/app.js"),
         ])
         assert opened(rows)["partitions"][0]["kind"] == "minifs" and opened(rows)["sectorSize"] == 1
         assert any(item["name"] == "web" and item["kind"] == "dir" for item in rows["list"]["items"])
@@ -1073,9 +1073,9 @@ def test_formats(cli, root):
     ]:
         rows = cli.results([
             add(flash_path),
-            ls("list", "/ev/part:0"),
+            ls("list", "/ev/p0"),
             cat("read", at(path_id(flash_kind + ":part:0:", flash_file)), flash_offset, 121),
-            digest("hash", "/ev/part:0" + flash_file),
+            digest("hash", "/ev/p0" + flash_file),
         ])
         assert opened(rows)["partitions"][0]["kind"] == flash_kind and opened(rows)["sectorSize"] == 1
         assert rows["list"]["items"]
@@ -1091,8 +1091,8 @@ def test_formats(cli, root):
     bcachefs_body = bytes((index * 17 + 3) % 256 for index in range(513))
     rows = cli.results([
         add(bcachefs_path),
-        ls("list", "/ev/part:0"),
-        cat("live", "/ev/part:0/sv/version.txt", length=4),
+        ls("list", "/ev/p0"),
+        cat("live", "/ev/p0/sv/version.txt", length=4),
         cat("past", at(path_id("bcachefs:part:0:", "/snap/version.txt")), length=4),
         cat("sparse", at(path_id("bcachefs:part:0:", "/sparse.bin")), 5 * 1024**3, 5),
         digest("hash", at(bcachefs_node)),
@@ -1118,7 +1118,7 @@ def test_formats(cli, root):
             expected = {entry["path"]: entry for entry in manifest["entries"]}
             rows = cli.results([
                 add(native_root / (native_name + ".img")),
-                ls("list", "/ev/part:0"),
+                ls("list", "/ev/p0"),
                 digest("hash", at(path_id("bcachefs:part:0:", "/compressible.bin"))),
             ])
             assert opened(rows)["partitions"][0]["kind"] == "bcachefs"
@@ -1133,8 +1133,8 @@ def test_formats(cli, root):
     nilfs2_hello = hashlib.sha256(b"hello NILFS2 evidence\n").hexdigest()
     rows = cli.results([
         add(nilfs2_path),
-        ls("list", "/ev/part:0"),
-        digest("hash", "/ev/part:0/hello"),
+        ls("list", "/ev/p0"),
+        digest("hash", "/ev/p0/hello"),
         cat("range", at(path_id("nilfs2:part:0:", "/sparse")), 1019, 97),
     ])
     assert opened(rows)["partitions"][0]["kind"] == "nilfs2"
@@ -1158,7 +1158,7 @@ def test_formats(cli, root):
             image = selected_root / (native_name + ".img")
             rows = cli.results([
                 add(image),
-                ls("list", "/ev/part:0"),
+                ls("list", "/ev/p0"),
                 *[digest(name, at(path_id("nilfs2:part:0:", name))) for name in ["/large", "/sparse", "/fragmented", "/versioned"]],
             ])
             assert opened(rows)["partitions"][0]["kind"] == "nilfs2"
@@ -1178,8 +1178,8 @@ def test_formats(cli, root):
         attribute_export = root / (cluster_kind + "-attribute.bin")
         rows = cli.results([
             add(image),
-            ls("list", "/ev/part:0"),
-            digest("hash", "/ev/part:0/hello"),
+            ls("list", "/ev/p0"),
+            digest("hash", "/ev/p0/hello"),
             cat("range", at(path_id(cluster_kind + ":part:0:", "/sparse")), 4091, 97),
             request("streams", "streams", at(hello_node)),
             cat("inline", at(hello_node), length=100, stream="user.inline"),
@@ -1208,7 +1208,7 @@ def test_formats(cli, root):
             present = [name for name in ["/large", *extra_files] if name in manifest["records"]]
             rows = cli.results([
                 add(native_root / (native_name + ".img")),
-                ls("list", "/ev/part:0"),
+                ls("list", "/ev/p0"),
                 *[digest(name, at(path_id(cluster_kind + ":part:0:", name))) for name in present],
                 cat("attribute", at(path_id(cluster_kind + ":part:0:", "/hello")), length=97, stream="user.large"),
             ])
@@ -1231,9 +1231,9 @@ def test_formats(cli, root):
         befs_offset = 18 * befs_block - 11
         rows = cli.results([
             add(befs_path),
-            ls("list", "/ev/part:0"),
+            ls("list", "/ev/p0"),
             cat("read", befs_node, befs_offset, 73),
-            digest("hash", "/ev/part:0/big.bin"),
+            digest("hash", "/ev/p0/big.bin"),
             export("export", befs_node, befs_export),
             request("streams", "streams", befs_node),
             cat("inline", befs_node, length=100, stream="custom"),
@@ -1271,10 +1271,10 @@ def test_formats(cli, root):
             amiga_export = root / f"{amiga_name}{amiga_part}-export.bin"
             rows = cli.results([
                 add(amiga_path),
-                ls("list", f"/ev/part:{amiga_part}"),
+                ls("list", f"/ev/p{amiga_part}"),
                 ls("nested", at(path_id(prefix, "/sub"))),
                 cat("read", at(path_id(prefix, "/Café.bin")), 73720, 73),
-                digest("hash", f"/ev/part:{amiga_part}/Café.bin"),
+                digest("hash", f"/ev/p{amiga_part}/Café.bin"),
                 export("export", at(path_id(prefix, "/Café.bin")), amiga_export),
                 cat("name", at(path_id(prefix, "/back\\slash")), length=100),
             ])
@@ -1298,10 +1298,10 @@ def test_formats(cli, root):
         reiser_offset = reiser_block - 7
         rows = cli.results([
             add(reiser_path),
-            ls("list", "/ev/part:0"),
-            ls("nested", "/ev/part:0/sub"),
+            ls("list", "/ev/p0"),
+            ls("nested", "/ev/p0/sub"),
             cat("read", reiser_node, reiser_offset, 71),
-            digest("hash", "/ev/part:0/big.bin"),
+            digest("hash", "/ev/p0/big.bin"),
             export("export", reiser_node, reiser_export),
             cat("unicode", at(path_id("reiserfs:part:0:", "/中文\\evidence")), length=100),
         ])
@@ -1326,10 +1326,10 @@ def test_formats(cli, root):
         jfs_offset = 6 * jfs_block - 7
         rows = cli.results([
             add(jfs_path),
-            ls("list", "/ev/part:0"),
-            ls("nested", "/ev/part:0/sub"),
+            ls("list", "/ev/p0"),
+            ls("nested", "/ev/p0/sub"),
             cat("read", jfs_node, jfs_offset, 71),
-            digest("hash", "/ev/part:0/big.bin"),
+            digest("hash", "/ev/p0/big.bin"),
             export("export", jfs_node, jfs_export),
             cat("unicode", at(path_id("jfs:part:0:", "/" + jfs_long_name)), length=100),
         ])
@@ -1351,9 +1351,9 @@ def test_formats(cli, root):
     hfs_resource_export = root / "hfs-resource.bin"
     rows = cli.results([
         add(hfs_path),
-        ls("list", "/ev/part:0"),
+        ls("list", "/ev/p0"),
         cat("read", hfs_node, 3065, 121),
-        digest("hash", "/ev/part:0/Café.bin"),
+        digest("hash", "/ev/p0/Café.bin"),
         export("export", hfs_node, hfs_data_export),
         request("streams", "streams", hfs_node),
         cat("resource", hfs_node, length=100, stream="com.apple.ResourceFork"),
@@ -1374,16 +1374,16 @@ def test_formats(cli, root):
         source = root / f"wrapped-{kind}.img"
         source.write_bytes(zlib.decompress((fixtures / f"wrapped-{kind}.hfsz").read_bytes()))
         output = root / f"wrapped-{kind}-payload.bin"
-        path = "/ev/part:0/Nested/Payload.bin"
+        path = "/ev/p0/Nested/Payload.bin"
         entries = [
             add(source),
-            ls("nested", "/ev/part:0/Nested"),
+            ls("nested", "/ev/p0/Nested"),
             cat("read", path, 4084, 47),
             digest("hash", path),
             export("export", path, output),
         ]
         if kind == "hfsx":
-            entries.append(cat("lower", "/ev/part:0/Nested/payload.bin"))
+            entries.append(cat("lower", "/ev/p0/Nested/payload.bin"))
         rows = cli.results(entries)
         assert opened(rows)["partitions"][0]["kind"] == kind
         assert "Payload.bin" in names(rows["nested"])
@@ -1409,10 +1409,10 @@ def test_formats(cli, root):
         minix_offset = 7 * zone_size - 7
         requests = [
             add(minix_path),
-            ls("list", "/ev/part:0"),
-            ls("nested", "/ev/part:0/sub"),
+            ls("list", "/ev/p0"),
+            ls("nested", "/ev/p0/sub"),
             cat("read", minix_node, minix_offset, 121),
-            digest("hash", "/ev/part:0/big.bin"),
+            digest("hash", "/ev/p0/big.bin"),
             export("export", minix_node, minix_export),
         ]
         if not minix_name.startswith("v1"):
@@ -1438,10 +1438,10 @@ def test_formats(cli, root):
         udf_export = root / (udf_name + "-export.bin")
         rows = cli.results([
             add(udf_path),
-            ls("list", "/ev/part:0"),
-            ls("nested", "/ev/part:0/sub"),
+            ls("list", "/ev/p0"),
+            ls("nested", "/ev/p0/sub"),
             cat("read", udf_node, 2041, 121),
-            digest("hash", "/ev/part:0" + udf_file),
+            digest("hash", "/ev/p0" + udf_file),
             export("export", udf_node, udf_export),
         ])
         assert opened(rows)["partitions"][0]["kind"] == "udf"
@@ -1462,9 +1462,9 @@ def test_formats(cli, root):
         qnx_path.write_bytes(zlib.decompress((qnx_fixtures / qnx_fixture).read_bytes()))
         rows = cli.results([
             add(qnx_path),
-            ls("list", "/ev/part:0"),
+            ls("list", "/ev/p0"),
             cat("read", at(path_id(qnx_kind + ":part:0:", qnx_file)), 500, 121),
-            digest("hash", "/ev/part:0" + qnx_file),
+            digest("hash", "/ev/p0" + qnx_file),
         ])
         assert opened(rows)["partitions"][0]["kind"] == qnx_kind
         assert rows["list"]["items"]
@@ -1477,9 +1477,9 @@ def test_formats(cli, root):
     for rom_name, rom_kind in [("synthetic-le.cramfs", "cramfs"), ("synthetic-be.cramfs", "cramfs"), ("synthetic.romfs", "romfs")]:
         rows = cli.results([
             add(rom_fixtures / rom_name),
-            ls("list", "/ev/part:0"),
+            ls("list", "/ev/p0"),
             cat("read", at(path_id(rom_kind + ":part:0:", "/payload.bin")), 8180, 100),
-            digest("hash", "/ev/part:0/payload.bin"),
+            digest("hash", "/ev/p0/payload.bin"),
         ])
         assert opened(rows)["partitions"][0]["kind"] == rom_kind and opened(rows)["sectorSize"] == 1
         assert any(item["name"] == "nested" and item["kind"] == "dir" for item in rows["list"]["items"])
@@ -1488,7 +1488,7 @@ def test_formats(cli, root):
 
     for layout in ("extended-le", "extended-be", "v1"):
         source = rom_fixtures / f"native-{layout}.cramfs"
-        path = "/ev/part:0/program"
+        path = "/ev/p0/program"
         output = root / f"cramfs-{layout}.bin"
         rows = cli.results([
             add(source),
@@ -1506,9 +1506,9 @@ def test_formats(cli, root):
     for wrapper in ("synthetic-uimage.bin", "synthetic-safeloader.bin", "synthetic.chk"):
         rows = cli.results([
             add(FIRMWARE / wrapper),
-            ls("root", "/ev/part:0"),
+            ls("root", "/ev/p0"),
             cat("read", at(path_id("cramfs:part:0:", "/payload.bin")), 8180, 100),
-            digest("hash", "/ev/part:0/payload.bin"),
+            digest("hash", "/ev/p0/payload.bin"),
         ])
         assert opened(rows)["sourceFormat"] == "firmware"
         assert rows["read"]["data"] == rom_content[8180:8280].hex()
@@ -1522,9 +1522,9 @@ def test_formats(cli, root):
         for endian in ("le", "be"):
             rows = cli.results([
                 add(squashfs_fixtures / f"lzma-v3-{mode}-{endian}.squashfs"),
-                ls("root", "/ev/part:0"),
+                ls("root", "/ev/p0"),
                 cat("read", at(firmware_node), 4080, 100),
-                digest("hash", "/ev/part:0/hello"),
+                digest("hash", "/ev/p0/hello"),
             ])
             assert rows["root"]["items"][0]["name"] == "hello"
             assert rows["read"]["data"] == squashfs_content[4080:4180].hex()
@@ -1540,9 +1540,9 @@ def test_formats(cli, root):
         legacy_content = (legacy_fixtures / payload_name).read_bytes()
         rows = cli.results([
             add(path),
-            ls("root", "/ev/part:0"),
+            ls("root", "/ev/p0"),
             cat("read", at(path_id("squashfs:part:0:", "/payload.bin")), 8180, 100),
-            digest("hash", "/ev/part:0/payload.bin"),
+            digest("hash", "/ev/p0/payload.bin"),
         ])
         assert opened(rows)["partitions"][0]["kind"] == "squashfs"
         assert names(rows["root"]) == {"payload.bin", "alias.bin", "子目录", "link", "huge-link", "empty.txt",
@@ -1557,7 +1557,7 @@ def test_formats(cli, root):
     for sercomm_path in [FIRMWARE / "synthetic-sercomm-deflate.img", sercomm_stored]:
         rows = cli.results([
             add(sercomm_path),
-            ls("root", "/ev/part:0"),
+            ls("root", "/ev/p0"),
             ls("files", at("squashfs:ubi:part:0:2:")),
             cat("read", sercomm_node, 11, 93),
             digest("hash", sercomm_node),
@@ -1586,9 +1586,9 @@ def test_formats(cli, root):
         for path in paths:
             rows = cli.results([
                 add(path),
-                ls("root", "/ev/part:0"),
+                ls("root", "/ev/p0"),
                 cat("read", at(path_id(flash_kind + ":part:0:", "/payload.bin")), 8180, 100),
-                digest("hash", "/ev/part:0/payload.bin"),
+                digest("hash", "/ev/p0/payload.bin"),
             ])
             assert opened(rows)["partitions"][0]["kind"] == flash_kind
             if root_names is not None:
@@ -1607,9 +1607,9 @@ def test_formats(cli, root):
         for path in paths:
             rows = cli.results([
                 add(path),
-                ls("root", "/ev/part:0"),
+                ls("root", "/ev/p0"),
                 cat("read", at(path_id(yaffs_kind + ":part:0:", yaffs_file)), offset, length),
-                digest("hash", "/ev/part:0" + yaffs_file),
+                digest("hash", "/ev/p0" + yaffs_file),
             ])
             assert opened(rows)["partitions"][0]["kind"] == yaffs_kind
             assert names(rows["root"]) == root_names

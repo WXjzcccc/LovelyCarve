@@ -59,7 +59,7 @@
             class="tree-drive-letter mono"
             :title="tr('源系统盘符 {0}', { 0: row.node.driveLetter })"
           >{{ row.node.driveLetter }}</span>
-          <span class="tree-name" :title="row.node.name">{{ row.node.name }}</span>
+          <span class="tree-name" :title="rowTitle(row)">{{ rowLabel(row) }}<span v-if="row.depth === 0 && row.node.title" class="tree-title">{{ row.node.title }}</span></span>
           <span v-if="row.node.childCount != null && row.node.childCount > 0" class="tree-count">{{ row.node.childCount.toLocaleString() }}</span>
         </button>
         <div v-if="paddingBottom > 0" :style="{ height: `${paddingBottom}px` }" aria-hidden="true"></div>
@@ -74,7 +74,7 @@
       :y="rowMenu.y"
       :entries="menuEntries"
       :label="tr('目录树操作')"
-      :heading="rowMenu.target?.name"
+      :heading="rowMenu.target ? nodeLabel(rowMenu.target) : undefined"
     >
       <template #heading-icon>
         <FileNodeIcon v-if="rowMenu.target" :id="rowMenu.target.id" :kind="rowMenu.target.kind" :name="rowMenu.target.name" :size="15" />
@@ -97,7 +97,8 @@ import { compactMenuEntries } from '../../../utils/menuPlacement';
 import { useCaseContext } from '../../cases/api';
 import { useEmptyDirFilter } from '../composables/useEmptyDirFilter';
 import { useFileTree } from '../composables/useFileTree';
-import type { TreeNodeData, TreeStackFrame } from '../model/fileTree';
+import type { TreeNodeData, TreeRow, TreeStackFrame } from '../model/fileTree';
+import { rootEntryLabel } from '../../../lib/models/volumeNames';
 import { searchInKind, searchInLabel } from '../model/searchIn';
 import type { ImageId } from '../../../lib/ipc/ids';
 const props = defineProps<{ imageId: ImageId; pathStack: TreeStackFrame[]; exportable: boolean; searchable?: boolean }>();
@@ -135,6 +136,13 @@ const { menu: rowMenu, openFromEvent } = useContextMenu<TreeNodeData>();
 function onRowContextMenu(event: MouseEvent, node: TreeNodeData) {
   openFromEvent(event, node);
 }
+
+/** A root entry by its interface name (分区 N), anything else by its own. */
+function nodeLabel(node: TreeNodeData): string {
+  return node.parentId === null ? rootEntryLabel(node, tr) : node.name;
+}
+const rowLabel = (row: TreeRow) => (row.depth === 0 ? nodeLabel(row.node) : row.node.name);
+const rowTitle = (row: TreeRow) => (row.depth === 0 && row.node.title ? `${rowLabel(row)} ${row.node.title}` : rowLabel(row));
 
 function fullPathOf(node: TreeNodeData): string {
   return `/${pathFor(node.id).slice(1).map(frame => frame.name).join('/')}`;
@@ -352,6 +360,13 @@ const menuEntries = computed<UiContextMenuEntry[]>(() => {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A volume's own name beside its number. */
+.tree-title {
+  margin-left: 6px;
+  color: var(--text-secondary);
+  font-weight: 400;
 }
 
 /* Show child counts as right-aligned monospaced numbers without a badge. */

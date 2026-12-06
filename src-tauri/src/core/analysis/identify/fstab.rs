@@ -25,6 +25,12 @@ pub enum DeviceSpec {
         group: String,
         volume: String,
     },
+    /// `/dev/disk/by-id/dm-uuid-LVM-<vg uuid><lv uuid>`: the identifiers of
+    /// a volume group and one of its logical volumes, without hyphens.
+    LvmUuid {
+        group: String,
+        volume: String,
+    },
     /// Any other device path (`/dev/sda2`).
     Device(String),
 }
@@ -97,6 +103,25 @@ impl FstabEntry {
         if let Some(uuid) = spec.strip_prefix("PARTUUID=") {
             return DeviceSpec::PartUuid(unquote(uuid));
         }
+        // The links udev makes under /dev/disk name a volume by what it is,
+        // not by the disk order.
+        if let Some(uuid) = spec.strip_prefix("/dev/disk/by-uuid/") {
+            return DeviceSpec::Uuid(uuid.to_owned());
+        }
+        if let Some(label) = spec.strip_prefix("/dev/disk/by-label/") {
+            return DeviceSpec::Label(udev_unescape(label));
+        }
+        if let Some(uuid) = spec.strip_prefix("/dev/disk/by-partuuid/") {
+            return DeviceSpec::PartUuid(uuid.to_owned());
+        }
+        if let Some(ids) = spec.strip_prefix("/dev/disk/by-id/dm-uuid-LVM-") {
+            if ids.len() == 64 && ids.is_ascii() {
+                return DeviceSpec::LvmUuid {
+                    group: ids[..32].to_owned(),
+                    volume: ids[32..].to_owned(),
+                };
+            }
+        }
         if let Some(name) = spec.strip_prefix("/dev/mapper/") {
             if let Some((group, volume)) = split_mapper_name(name) {
                 return DeviceSpec::LogicalVolume { group, volume };
@@ -153,6 +178,28 @@ fn split_mapper_name(name: &str) -> Option<(String, String)> {
 
 fn unquote(value: &str) -> String {
     value.trim_matches('"').to_owned()
+}
+
+/// Decodes the `\xHH` escapes udev writes in `/dev/disk/by-label` names.
+fn udev_unescape(name: &str) -> String {
+    let mut decoded = Vec::with_capacity(name.len());
+    let bytes = name.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && bytes.get(index + 1) == Some(&b'x') {
+            if let Some(byte) = name
+                .get(index + 2..index + 4)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
+                decoded.push(byte);
+                index += 4;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy_owned(decoded)
 }
 
 /// Decodes `\ooo` octal escapes.
@@ -235,6 +282,30 @@ mod tests {
         );
         assert_eq!(entries[5].subvolume().as_deref(), Some("@srv"));
         assert_eq!(entries[0].subvolume(), None);
+    }
+
+    #[test]
+    fn udev_links_name_volumes_by_what_they_are() {
+        let entries = parse(
+            "/dev/disk/by-id/dm-uuid-LVM-ZrMEWcPpHNvIuw6i6N2pL1cty8kPNbaT8Js1UFYg00NrAR3hoS0vdsBiPVjV93AA / ext4 defaults 0 1\n\
+             /dev/disk/by-uuid/f23746e2-3690-476f-9b5a-2bda2d458c7a /boot ext4 defaults 0 1\n\
+             /dev/disk/by-label/My\\x20Data /data ext4 defaults 0 2\n\
+             /dev/disk/by-partuuid/0b1c2d3e-01 /boot/efi vfat defaults 0 1\n\
+             /dev/sda2 /old ext4 defaults 0 2\n",
+        );
+        assert_eq!(
+            entries.iter().map(FstabEntry::device).collect::<Vec<_>>(),
+            vec![
+                DeviceSpec::LvmUuid {
+                    group: "ZrMEWcPpHNvIuw6i6N2pL1cty8kPNbaT".to_owned(),
+                    volume: "8Js1UFYg00NrAR3hoS0vdsBiPVjV93AA".to_owned(),
+                },
+                DeviceSpec::Uuid("f23746e2-3690-476f-9b5a-2bda2d458c7a".to_owned()),
+                DeviceSpec::Label("My Data".to_owned()),
+                DeviceSpec::PartUuid("0b1c2d3e-01".to_owned()),
+                DeviceSpec::Device("/dev/sda2".to_owned()),
+            ]
+        );
     }
 
     #[test]

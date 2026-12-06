@@ -40,6 +40,8 @@ describe('native task titles and subjects', () => {
     expect(['imageLoad', 'imageExport', 'encryptedVolumeUnlock', 'volumeSnapshot', 'carveScan', 'dockerPrepare'].map(kind => builtinTaskTitle(kind as BackendTaskKind)))
       .toEqual(['检材加载', '镜像导出', '加密卷解锁', '文件系统加载', '文件恢复', 'Docker 分析']);
     expect(builtinSubject(builtin('volumeSnapshot', { view: view({ subject: ['part:2'] }) }))).toBe('分区 2');
+    // A logical volume goes by the number the task reports.
+    expect(builtinSubject(builtin('volumeSnapshot', { view: view({ subject: ['lvm:2:0'], labels: { volume: '3' } }) }))).toBe('分区 3');
     expect(builtinSubject(builtin('sessionSnapshot', { view: view({ subject: ['root'] }) }))).toBe('根目录');
     expect(builtinSubject(builtin('encryptedVolumeUnlock', { view: view({ subject: ['part:2', 'Linux'], labels: { scheme: 'luks' } }) })))
       .toBe('LUKS · 分区 2 · Linux');

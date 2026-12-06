@@ -417,10 +417,8 @@ impl<'a> FsSession<'a> {
                         open_squashfs_source(self.image, SquashfsSource::Partition(pid))?
                             .root_children(),
                     ),
-                    PartitionKind::ApfsContainer => Some(apfs_browse_nodes(
-                        self.image,
-                        find_partition(self.image, part_str)?,
-                    )),
+                    // Its volumes are listed at the evidence root.
+                    PartitionKind::ApfsContainer => Some(Ok(Vec::new())),
                     _ => None,
                 };
                 if let Some(root) = root {

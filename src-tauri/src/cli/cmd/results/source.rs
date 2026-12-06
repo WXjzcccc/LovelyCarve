@@ -13,6 +13,7 @@ use crate::{
     cli::{
         exec::Exec,
         render,
+        volume_names::VolumeNames,
         workspace::{self, Evidence, ALIAS_KEY},
         CliError,
     },
@@ -117,6 +118,11 @@ impl ResultSource {
                 format!("有多个检材，请用 --evidence 指定别名：{}", list()),
             )),
         }
+    }
+
+    /// The names of the evidence's volumes, as the case keeps them.
+    pub fn names(&self, image_id: &str) -> VolumeNames {
+        VolumeNames::saved(&self.case_dir, image_id)
     }
 
     /// The evidence's `records.db`; `None` before its first run.
@@ -238,9 +244,27 @@ fn discover_packages() -> Vec<PluginDefinition> {
     definitions
 }
 
-/// Adds the address the CLI takes (`/<alias>/<volume>/<path>`) to each
-/// `file` value of a record's `values`; `file_fields` names those fields.
-pub fn address_file_values(values: &mut Value, file_fields: &[String], alias: &str) {
+/// The address of `path` inside the volume `root` of the evidence `alias`:
+/// `/<alias>/p<N>/<path>`, `/<alias>/<path>` in a logical source (whose paths
+/// start below its root entry). `None` when the volume has no known name.
+fn source_address(alias: &str, names: &VolumeNames, root: &str, path: &str) -> Option<String> {
+    let volume = names.volume_address(alias, root)?;
+    let path = path.trim_start_matches('/');
+    Some(if path.is_empty() {
+        volume
+    } else {
+        format!("{volume}/{path}")
+    })
+}
+
+/// Adds the address the CLI takes (`/<alias>/p<N>/<path>`) to each `file`
+/// value of a record's `values`; `file_fields` names those fields.
+pub fn address_file_values(
+    values: &mut Value,
+    file_fields: &[String],
+    alias: &str,
+    names: &VolumeNames,
+) {
     for field in file_fields {
         let Some(location) = values.get_mut(field).and_then(Value::as_object_mut) else {
             continue;
@@ -249,10 +273,12 @@ pub fn address_file_values(values: &mut Value, file_fields: &[String], alias: &s
             location.get("root").and_then(Value::as_str),
             location.get("path").and_then(Value::as_str),
         ) {
-            (Some(root), Some(path)) => format!("/{alias}/{root}/{}", path.trim_start_matches('/')),
-            _ => continue,
+            (Some(root), Some(path)) => source_address(alias, names, root, path),
+            _ => None,
         };
-        location.insert("address".to_owned(), json!(address));
+        if let Some(address) = address {
+            location.insert("address".to_owned(), json!(address));
+        }
     }
 }
 
@@ -268,8 +294,8 @@ pub fn file_fields(
 }
 
 /// Adds to each source of a record the address the CLI takes:
-/// `/<alias>/<volume>/<path>`, else `/<alias>/@<node id>`.
-pub fn address_sources(sources: &mut Value, alias: &str) {
+/// `/<alias>/p<N>/<path>`, else `/<alias>/@<node id>`.
+pub fn address_sources(sources: &mut Value, alias: &str, names: &VolumeNames) {
     let Some(items) = sources.as_array_mut() else {
         return;
     };
@@ -277,13 +303,16 @@ pub fn address_sources(sources: &mut Value, alias: &str) {
         let Ok(source) = serde_json::from_value::<RecordSource>(item.clone()) else {
             continue;
         };
-        let address = match (&source.root, &source.path, &source.node_id) {
-            (Some(root), Some(path), _) => {
-                Some(format!("/{alias}/{root}/{}", path.trim_start_matches('/')))
-            }
-            (_, _, Some(node_id)) => Some(format!("/{alias}/@{node_id}")),
+        let by_path = match (&source.root, &source.path) {
+            (Some(root), Some(path)) => source_address(alias, names, root, path),
             _ => None,
         };
+        let address = by_path.or_else(|| {
+            source
+                .node_id
+                .as_ref()
+                .map(|node_id| format!("/{alias}/@{node_id}"))
+        });
         if let (Some(address), Some(fields)) = (address, item.as_object_mut()) {
             fields.insert("address".to_owned(), json!(address));
         }

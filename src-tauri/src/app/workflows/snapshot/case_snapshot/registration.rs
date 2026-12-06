@@ -10,35 +10,54 @@ pub(crate) async fn snapshot_unlocked_volume(
     image: Arc<EvidenceSession>,
     volume_key: VolumeKey,
 ) {
+    // An unlocked partition that holds a volume group indexes each of its
+    // logical volumes, which the unlock numbered.
+    let keys = match crate::app::workflows::evidence::volumes::table_and_save(state, &image).await {
+        Ok(table) => match table.by_key(&volume_key) {
+            Some(volume) if volume.is_container() => table
+                .held_by(volume.number)
+                .filter(|held| held.indexed())
+                .map(|held| VolumeKey::from(held.volume_key.clone()))
+                .collect(),
+            Some(volume) if volume.indexed() => vec![volume_key],
+            Some(_) | None => Vec::new(),
+        },
+        Err(error) => {
+            tracing::warn!("unlocked volume {volume_key}: {}", error.message);
+            Vec::new()
+        }
+    };
     let case = state.active_case.lock().await;
     let in_case = case
         .as_ref()
         .is_some_and(|case| case.has_evidence(&image.id));
     let caseless = case.is_none();
     drop(case);
-    if in_case {
-        let task_id = format!("snapshot:{}:{volume_key}", image.id);
-        spawn_volume_snapshot(
-            app.clone(),
-            Arc::clone(&state.active_case),
-            state.tasks.clone(),
-            image,
-            volume_key,
-            task_id,
-            true,
-        );
-    } else if caseless {
-        let task_id = format!("snapshot-session:{}:{volume_key}", image.id);
-        crate::app::workflows::snapshot::snapshot_session::spawn_session_snapshot(
-            app.clone(),
-            Arc::clone(&state.session_snapshots),
-            Arc::clone(&state.images),
-            state.tasks.clone(),
-            Arc::clone(&state.active_case),
-            image,
-            volume_key,
-            task_id,
-        );
+    for volume_key in keys {
+        if in_case {
+            let task_id = format!("snapshot:{}:{volume_key}", image.id);
+            spawn_volume_snapshot(
+                app.clone(),
+                Arc::clone(&state.active_case),
+                state.tasks.clone(),
+                Arc::clone(&image),
+                volume_key,
+                task_id,
+                true,
+            );
+        } else if caseless {
+            let task_id = format!("snapshot-session:{}:{volume_key}", image.id);
+            crate::app::workflows::snapshot::snapshot_session::spawn_session_snapshot(
+                app.clone(),
+                Arc::clone(&state.session_snapshots),
+                Arc::clone(&state.images),
+                state.tasks.clone(),
+                Arc::clone(&state.active_case),
+                Arc::clone(&image),
+                volume_key,
+                task_id,
+            );
+        }
     }
 }
 
@@ -147,6 +166,8 @@ pub(crate) async fn register_and_snapshot(
                     false,
                 );
             }
+            // The case keeps the numbers this session gave its volumes.
+            crate::app::workflows::evidence::volumes::save_numbers(state, &image).await;
             Ok(())
         }
     }

@@ -356,7 +356,7 @@ fn assembled_btrfs_set_is_one_volume_and_lists_its_second_device_as_a_member() {
     );
     for member in ["part:1", "unsupported:1"] {
         let error = children_for_image(&session, member).unwrap_err();
-        assert!(format!("{error:#}").contains("part:0"), "{error:#}");
+        assert!(format!("{error:#}").contains("分区 0"), "{error:#}");
     }
     let volumes: Vec<_> = FsAll::for_image(&session)
         .entries()

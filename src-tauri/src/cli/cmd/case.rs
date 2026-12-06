@@ -230,7 +230,18 @@ async fn link(exec: &Exec, args: LinkArgs) -> Result<Output, CliError> {
         }
         _ => None,
     };
-    let node_id = target.as_ref().map_or("", |target| target.node_id());
+    // `/<alias>` names the evidence, also where it is a folder or an archive
+    // whose single root entry the address resolves to.
+    let node_id = match target.as_ref() {
+        Some(target)
+            if target.location.len() == 1
+                && crate::core::filesystem::volume_table::is_logical_root(target.node_id()) =>
+        {
+            ""
+        }
+        Some(target) => target.node_id(),
+        None => "",
+    };
     if args.offset.is_some() && node_id.is_empty() {
         return Err(CliError::new(
             "usage",

@@ -88,7 +88,7 @@ describe('application language', () => {
     setLocale('en');
     expect(checkRecoveryKey('12345x', tr).groupError).toContain('Digits only');
     expect(partitionTitle({ id: 3, kind: 'ntfs', start_lba: 1, label: null }, tr)).toBe('Partition 3');
-    expect(partitionTitle({ id: 3, kind: 'ntfs', start_lba: 1, label: '文件列表' }, tr)).toBe('文件列表');
+    expect(partitionTitle({ id: 3, kind: 'ntfs', start_lba: 1, label: '文件列表' }, tr)).toBe('Partition 3 文件列表');
     expect(evidenceDisplayName({ source_format: 'raw', path: 'D:/证据/文件列表' }, tr)).toBe('文件列表');
   });
 

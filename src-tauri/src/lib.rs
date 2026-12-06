@@ -113,6 +113,7 @@ fn application_builder() -> tauri::Builder<tauri::Wry> {
             commands::timeline::timeline::timeline_range,
             commands::timeline::timeline::timeline_export,
             commands::filesystem::filesystem::fs_node_locate,
+            commands::filesystem::filesystem_volume::fs_volumes,
             commands::filesystem::filesystem_source::fs_source_locate,
             commands::filesystem::filesystem_docker::fs_docker_prepare,
             commands::preview::filesystem_preview::fs_read,

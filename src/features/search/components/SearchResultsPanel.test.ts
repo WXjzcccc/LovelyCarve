@@ -18,7 +18,7 @@ vi.mock('../../../lib/ipc/search', () => ({
   searchPresetList: async () => [{ id: 'zip', name: 'ZIP', group: '文件特征', builtin: true, patterns: [{ kind: 'hex', text: '50 4B 03 04', label: 'ZIP' }] }],
   searchPresetSave: vi.fn(), searchPresetDelete: vi.fn(), searchPresetImport: vi.fn(), searchPresetExport: vi.fn(), searchWordListRead: vi.fn(),
 }));
-vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildren: vi.fn(async () => []), fsSourceLocate: vi.fn() }));
+vi.mock('../../../lib/ipc/fs/query', () => ({ fsVolumes: vi.fn(async () => []), fsSourceLocate: vi.fn() }));
 vi.mock('../../../lib/ipc/taskRuntime', () => ({ taskCancel: vi.fn(), onTaskProgress: async () => () => {} }));
 vi.mock('../../../composables/useToast', () => ({ notifyError: ipc.notify, notifyInfo: vi.fn(), notifyExportSuccess: vi.fn() }));
 
@@ -192,7 +192,7 @@ it('names the volumes a search had no complete index of', async () => {
   badge.click(); await settle();
   const item = document.querySelector('.footer-warnings li');
   expect([item?.querySelector('strong')?.textContent, [...(item?.querySelectorAll('.footer-warning-detail') ?? [])].map(detail => detail.textContent)])
-    .toEqual(['2 个卷没有完整索引', ['part:1', 'part:3']]);
+    .toEqual(['2 个卷没有完整索引', ['分区 1', '分区 3']]);
 });
 
 it('renders an indeterminate fill when a running search has no progress total', async () => {

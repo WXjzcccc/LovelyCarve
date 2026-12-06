@@ -2,6 +2,8 @@
 //! `umount` (read-only mounts and SMB shares on Windows).
 mod index_export;
 
+use std::collections::HashMap;
+
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -14,10 +16,17 @@ use crate::{
         render,
         types::{parse_address, parse_host_path, Address, HostPath},
         unreadable::{self, Unreadable},
+        volume_names::VolumeNames,
         workspace::{Evidence, Target},
         CliError, Output,
     },
-    core::{common::ids::VolumeKey, filesystem::fs_all::ROOT_VOLUME_KEY},
+    core::{
+        common::ids::VolumeKey,
+        filesystem::{
+            fs_all::ROOT_VOLUME_KEY,
+            volume_table::{is_logical, volume_number},
+        },
+    },
 };
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -95,8 +104,8 @@ pub enum IndexCommand {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VolumeArg {
-    /// Volume, for example `/<alias>/part:0`. See `volumes`.
-    #[arg(help = "卷（/<别名>/part:0 等，见 volumes）")]
+    /// Volume, for example `/<alias>/p0`. See `volumes`.
+    #[arg(help = "卷（/<别名>/p0 等，见 volumes）")]
     #[arg(value_parser = parse_address, value_name = "卷")]
     pub volume: Address,
 }
@@ -251,57 +260,61 @@ async fn cancel(exec: &Exec, id: String) -> Result<Output, CliError> {
     })
 }
 
-/// The volume index an address lies in: that of the outermost volume root on
-/// its way (a logical volume is indexed with its partition); in a folder or an
-/// archive, its one volume.
+/// The volume index an address lies in: that of the volume it is on; in a
+/// folder or an archive, its one volume. A container has none.
 async fn volume_key(exec: &Exec, target: &Target) -> Result<VolumeKey, CliError> {
-    if let Some((volume, _)) = target.index_volume() {
-        return Ok(VolumeKey::from(volume.to_owned()));
-    }
-    let volumes = crate::commands::filesystem::filedb::filedb_volumes(
-        exec.state(),
-        target.image_id().clone(),
-    )
-    .await
-    .map_err(operation("filedb_volumes"))?;
-    if volumes
-        .iter()
-        .any(|volume| volume.volume_key == ROOT_VOLUME_KEY)
-    {
+    let image = exec.image(target.image_id()).await?;
+    if is_logical(&image) {
         return Ok(VolumeKey::from(ROOT_VOLUME_KEY.to_owned()));
     }
-    target
-        .location
-        .first()
-        .map(|(_, id)| VolumeKey::from(id.clone()))
-        .ok_or_else(|| {
-            CliError::new(
-                "usage",
-                format!(
-                    "{} 是检材根；需要其中的卷，例如 /{}/part:0",
-                    target.address(),
-                    target.evidence.alias
-                ),
-            )
-        })
-}
-
-/// Where a volume's index is shown: the volume's address, the evidence
-/// itself for a folder or an archive.
-pub fn index_address(alias: &str, volume_key: &str) -> String {
-    if volume_key == ROOT_VOLUME_KEY {
-        format!("/{alias}")
-    } else {
-        format!("/{alias}/{volume_key}")
+    let alias = &target.evidence.alias;
+    let Some((_, root_id)) = target.location.first() else {
+        return Err(CliError::new(
+            "usage",
+            format!(
+                "{} 是检材根；需要其中的卷，例如 /{alias}/p0（volumes 列出卷）",
+                target.address()
+            ),
+        ));
+    };
+    let table = exec.volume_table(target.image_id()).await?;
+    let volume = table.by_key(root_id).ok_or_else(|| {
+        CliError::new(
+            "usage",
+            format!("{} 不在卷上；volumes 列出卷", target.address()),
+        )
+    })?;
+    if volume.is_container() {
+        let held: Vec<String> = table
+            .held_by(volume.number)
+            .map(|held| format!("/{alias}/{}", held.name()))
+            .collect();
+        return Err(CliError::new(
+            "usage",
+            format!(
+                "/{alias}/{} 是容器，没有自己的索引；其中的卷各自建立索引：{}",
+                volume.name(),
+                held.join("、")
+            ),
+        ));
     }
+    Ok(VolumeKey::from(volume.volume_key.clone()))
 }
 
-/// The case's volume indexes, with the evidence alias in each address.
+/// The case's volume indexes, each at its volume's address.
 pub async fn index_rows(exec: &Exec, evidence: &[Evidence]) -> Result<Vec<Value>, CliError> {
     let indexes = crate::commands::casework::case_snapshot::snapshot_list(exec.state())
         .await
         .map_err(operation("snapshot_list"))?;
-    Ok(indexes
+    let mut names: HashMap<String, VolumeNames> = HashMap::new();
+    for item in evidence {
+        names.insert(
+            item.image_id.to_string(),
+            VolumeNames::of_evidence(exec, &item.image_id).await,
+        );
+    }
+    let unnamed = VolumeNames::default();
+    let mut rows: Vec<Value> = indexes
         .into_iter()
         .map(|index| {
             let snapshot = &index.snapshot;
@@ -309,8 +322,9 @@ pub async fn index_rows(exec: &Exec, evidence: &[Evidence]) -> Result<Vec<Value>
                 .iter()
                 .find(|item| item.image_id.as_str() == snapshot.image_id)
                 .map_or(&snapshot.image_id, |item| &item.alias);
+            let names = names.get(&snapshot.image_id).unwrap_or(&unnamed);
             let mut row = json!({
-                "address": index_address(alias, &snapshot.volume_key),
+                "address": names.address(alias, &snapshot.volume_key),
                 "evidence": alias,
                 "volumeKey": snapshot.volume_key,
                 "state": super::browse::index_state(&index),
@@ -320,11 +334,25 @@ pub async fn index_rows(exec: &Exec, evidence: &[Evidence]) -> Result<Vec<Value>
                 "stale": index.stale,
             });
             let mut missing = Unreadable::default();
-            missing.add_indexed(alias, &snapshot.unreadable);
+            missing.add_indexed(alias, names, &snapshot.unreadable);
             missing.insert_into(&mut row);
             row
         })
-        .collect())
+        .collect();
+    // By evidence, then volume number: `p2` before `p10`.
+    rows.sort_by_cached_key(|row| {
+        let address = row["address"].as_str().unwrap_or_default();
+        let number = address
+            .rsplit('/')
+            .next()
+            .and_then(volume_number)
+            .unwrap_or(u32::MAX);
+        (
+            row["evidence"].as_str().unwrap_or_default().to_owned(),
+            number,
+        )
+    });
+    Ok(rows)
 }
 
 pub async fn index(exec: &Exec, args: IndexArgs) -> Result<Output, CliError> {
@@ -348,8 +376,9 @@ pub async fn index(exec: &Exec, args: IndexArgs) -> Result<Output, CliError> {
             )
             .await
             .map_err(operation("snapshot_build"))?;
+            let names = VolumeNames::of_evidence(exec, target.image_id()).await;
             Ok(Output::json(json!({
-                "address": index_address(&target.evidence.alias, &key),
+                "address": names.address(&target.evidence.alias, &key),
                 "volumeKey": key,
                 "taskId": task_id,
                 "started": true,
@@ -366,8 +395,9 @@ pub async fn index(exec: &Exec, args: IndexArgs) -> Result<Output, CliError> {
             )
             .await
             .map_err(operation("snapshot_drop"))?;
+            let names = VolumeNames::of_evidence(exec, target.image_id()).await;
             Ok(Output::json(
-                json!({"address": index_address(&target.evidence.alias, &key), "removed": true}),
+                json!({"address": names.address(&target.evidence.alias, &key), "removed": true}),
             ))
         }
     }

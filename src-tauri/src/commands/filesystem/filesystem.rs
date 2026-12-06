@@ -10,7 +10,8 @@ use crate::host::State;
 use serde::Serialize;
 
 use crate::commands::filesystem::filesystem_page::{
-    fs_node_page_from_filedb, fs_node_page_from_sorted_nodes, FsNodePage,
+    fs_node_page_from_filedb, fs_node_page_from_sorted_nodes, fs_node_page_in_listed_order,
+    FsNodePage,
 };
 use crate::commands::filesystem::filesystem_snapshot_index::{
     case_index_targets, index_targets, offline_listing_error, query_snapshot_index_child_counts,
@@ -19,6 +20,7 @@ use crate::commands::filesystem::filesystem_snapshot_index::{
 use crate::core::catalog::volume_index;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{self, FsNode};
+use crate::core::filesystem::volume_table::{volume_table, TableVolume};
 use crate::core::filesystem::volumes::apfs::has_live_apfs_roots;
 use crate::state::AppState;
 use {crate::app::access::loaded_image_app_error, crate::app::error::AppError};
@@ -130,6 +132,12 @@ pub async fn fs_children_page(
         )
         .await
         .map(fs_node_page_from_filedb);
+    }
+    // The evidence root lists its volumes by number (`p2` before `p10`),
+    // then its gaps and containers, as the volume table orders them.
+    if parent_id.is_empty() || &*parent_id == "root" {
+        let nodes = fs_children(state, image_id, parent_id).await?;
+        return fs_node_page_in_listed_order(nodes, cursor.as_deref(), page_size);
     }
     if has_live_apfs_roots(&image, &parent_id) {
         let nodes = fs_children(state, image_id, parent_id).await?;
@@ -328,53 +336,14 @@ fn locate_node(
         name: "/".to_string(),
         kind: "dir".to_string(),
     };
-    let partition_frame = |partition_id: u8| -> Option<FsLocateNode> {
-        let partition = image
-            .partitions
-            .iter()
-            .find(|partition| partition.id == partition_id)?;
-        Some(FsLocateNode {
-            id: format!("part:{partition_id}"),
-            name: fs_tree::partition_node(image, partition).name,
-            kind: "dir".to_string(),
-        })
+    // Every volume is listed at the evidence root, named as the table names it.
+    let table = volume_table(image);
+    let volume_frame = |volume: &TableVolume| FsLocateNode {
+        id: volume.node.id.clone(),
+        name: volume.name().to_owned(),
+        kind: "dir".to_string(),
     };
 
-    // Virtual node families encode the parent in the ID prefix.
-    if let Some(rest) = node_id
-        .strip_prefix("unalloc:part:")
-        .and_then(|rest| rest.split(':').next())
-    {
-        if let Ok(partition_id) = rest.parse::<u8>() {
-            let mut frames = vec![root_frame()];
-            if let Some(frame) = partition_frame(partition_id) {
-                frames.push(frame);
-            }
-            return Ok(FsLocateResult {
-                node_id: node_id.to_string(),
-                volume_key: format!("part:{partition_id}"),
-                frames,
-                file_id: Some(node_id.to_string()),
-            });
-        }
-    }
-    if let Some(rest) = node_id
-        .strip_prefix("sysfile:part:")
-        .and_then(|rest| rest.split(':').next())
-    {
-        if let Ok(partition_id) = rest.parse::<u8>() {
-            let mut frames = vec![root_frame()];
-            if let Some(frame) = partition_frame(partition_id) {
-                frames.push(frame);
-            }
-            return Ok(FsLocateResult {
-                node_id: node_id.to_string(),
-                volume_key: format!("part:{partition_id}"),
-                frames,
-                file_id: Some(node_id.to_string()),
-            });
-        }
-    }
     if node_id.starts_with("diskgap:") {
         return Ok(FsLocateResult {
             node_id: node_id.to_string(),
@@ -383,21 +352,28 @@ fn locate_node(
             file_id: Some(node_id.to_string()),
         });
     }
-    if let Some(rest) = node_id
-        .strip_prefix("part:")
-        .or_else(|| node_id.strip_prefix("unsupported:"))
-        .and_then(|rest| rest.split(':').next())
+    // A volume's own root.
+    if let Some(volume) = table.by_key(node_id) {
+        return Ok(FsLocateResult {
+            node_id: node_id.to_string(),
+            volume_key: volume.volume_key.clone(),
+            frames: vec![root_frame(), volume_frame(volume)],
+            file_id: None,
+        });
+    }
+    // Virtual node families encode their volume in the ID prefix: the free
+    // space and system areas of a partition, the free extents of a volume
+    // group.
+    if ["unalloc:", "sysfile:"]
+        .iter()
+        .any(|prefix| node_id.starts_with(prefix))
     {
-        if let Ok(partition_id) = rest.parse::<u8>() {
-            let mut frames = vec![root_frame()];
-            if let Some(frame) = partition_frame(partition_id) {
-                frames.push(frame);
-            }
+        if let Some(volume) = table.holding(node_id) {
             return Ok(FsLocateResult {
                 node_id: node_id.to_string(),
-                volume_key: format!("part:{partition_id}"),
-                frames,
-                file_id: None,
+                volume_key: volume.volume_key.clone(),
+                frames: vec![root_frame(), volume_frame(volume)],
+                file_id: Some(node_id.to_string()),
             });
         }
     }
@@ -437,16 +413,10 @@ fn locate_node(
     // Keep a directory target in the chain with file_id=None. Drop the final frame for a file
     // target.
     let mut frames = vec![root_frame()];
-    // Append the parent at the top if it is a partition frame (`part:N` or `unsupported:N`). Skip a
-    // missing parent or `root`.
-    if let Some(partition_id) = top_parent
-        .strip_prefix("part:")
-        .or_else(|| top_parent.strip_prefix("unsupported:"))
-        .and_then(|id| id.parse::<u8>().ok())
-    {
-        if let Some(frame) = partition_frame(partition_id) {
-            frames.push(frame);
-        }
+    // The chain ends below the root of the index's volume: that volume is the
+    // frame below the evidence root. A logical source has none.
+    if let Some(volume) = table.by_key(&top_parent) {
+        frames.push(volume_frame(volume));
     }
     chain.reverse();
     if is_dir {

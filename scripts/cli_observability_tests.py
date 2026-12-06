@@ -15,7 +15,7 @@ def test_observability(cli, root):
     evidence.mkdir()
     content = b"forensic\x00\xff\n"
     (evidence / "report.bin").write_bytes(content)
-    report = "/evidence/folder:/report.bin"
+    report = "/evidence/report.bin"
 
     plain = cli.run("evidence", "add", evidence)
     assert "/evidence" in plain.stdout and "folder" in plain.stdout, plain.stdout

@@ -40,7 +40,10 @@ impl EvidenceSession {
         };
         self.decrypted_partitions[usize::from(partition_id)]
             .set(attached)
-            .map_err(|_| anyhow::anyhow!("分区已解锁"))
+            .map_err(|_| anyhow::anyhow!("分区已解锁"))?;
+        // The partition now reads as its plaintext, which may hold volumes.
+        self.invalidate_volume_table();
+        Ok(())
     }
 
     /// Borrow the stable native view for any partition- or LVM-addressed node.

@@ -358,11 +358,7 @@ async fn kind(exec: &Exec, target: &Target) -> Result<NodeKind, CliError> {
 }
 
 /// The result of a directory export, with the addresses of what it lacks.
-async fn exported_directory(
-    exec: &Exec,
-    target: &Target,
-    mut summary: FsExportSummary,
-) -> Result<Value, CliError> {
+fn exported_directory(target: &Target, mut summary: FsExportSummary) -> Result<Value, CliError> {
     let failures = std::mem::take(&mut summary.failures);
     let mut value = flattened(&summary)?;
     if let Some(fields) = value.as_object_mut() {
@@ -370,7 +366,7 @@ async fn exported_directory(
             fields.remove("failedCount");
             fields.remove("failures");
         } else {
-            let paths = WalkPaths::below(exec, target).await?;
+            let paths = WalkPaths::below(target);
             let failures: Vec<Value> = failures
                 .iter()
                 .map(
@@ -418,7 +414,7 @@ async fn export_one(
         )
         .await
         .map_err(operation("fs_export_dir"))?;
-        exported_directory(exec, target, summary).await?
+        exported_directory(target, summary)?
     } else {
         if zip {
             return Err(CliError::new("usage", "--zip 只用于目录"));
@@ -520,7 +516,7 @@ pub async fn bodyfile(exec: &Exec, args: BodyfileArgs) -> Result<Output, CliErro
     .map_err(operation("fs_timeline_export"))?;
     let mut missing = Unreadable::default();
     missing.add_walked(
-        &WalkPaths::below(exec, &target).await?,
+        &WalkPaths::below(&target),
         &std::mem::take(&mut summary.unreadable),
     );
     let mut value = serde_json::to_value(crate::cli::wire::Camel(summary))?;

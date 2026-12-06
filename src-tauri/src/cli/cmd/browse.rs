@@ -1,8 +1,9 @@
 //! `volumes`, `ls`, `tree` and `stat`: browsing over the index-first
 //! directory pages, with every entry carrying the address it can be read by.
+mod table;
 mod volume;
 
-use std::collections::HashMap;
+pub use table::{render_volumes, volumes};
 
 use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,8 @@ use crate::{
         render,
         timezone::{self, Shape},
         types::{parse_address, Address, Parts},
-        unreadable::{self, Unreadable, WalkPaths},
+        unreadable::{Unreadable, WalkPaths},
+        volume_names::VolumeNames,
         workspace::{cli_path, evidence_rows, Target},
         CliError, Output,
     },
@@ -26,7 +28,6 @@ use crate::{
             flat_query::{FlatFileFilter, FlatSortKey},
         },
         common::ids::ImageId,
-        filesystem::fs_all::ROOT_VOLUME_KEY,
     },
 };
 
@@ -72,8 +73,8 @@ impl From<SortKey> for FlatSortKey {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LsArgs {
-    /// Directory. `/` lists evidence and `/<alias>` lists partitions and volumes.
-    #[arg(help = "目录；/ 列出检材，/<别名> 列出分区与卷")]
+    /// Directory. `/` lists evidence and `/<alias>` lists its volumes `p<N>`.
+    #[arg(help = "目录；/ 列出检材，/<别名> 列出它的卷 p<N>")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Option<Address>,
     /// Also show node IDs, inodes, and all timestamps.
@@ -243,6 +244,28 @@ pub async fn ls(exec: &Exec, args: LsArgs, options: &RequestOptions) -> Result<O
             }
         }
     }
+    // The evidence root lists volumes: each says what it is and where it lies.
+    // A container lists only its free space: it says which volumes it holds.
+    let holds = table::annotate_listing(
+        exec,
+        target.image_id(),
+        &target.evidence.alias,
+        target.node_id(),
+        &mut items,
+    )
+    .await?;
+    // A system's mount point reads empty on the volume that holds it.
+    let mounted_here = if items.is_empty() && cursor.is_none() {
+        table::mounted_here(
+            exec,
+            target.image_id(),
+            &target.evidence.alias,
+            &target.location,
+        )
+        .await
+    } else {
+        None
+    };
     let mut value = json!({
         "path": target.address(),
         "items": items,
@@ -250,6 +273,12 @@ pub async fn ls(exec: &Exec, args: LsArgs, options: &RequestOptions) -> Result<O
         "total": total,
         "truncated": truncated,
     });
+    if !holds.is_null() {
+        value["holds"] = holds;
+    }
+    if let Some(mounted) = mounted_here {
+        value["mountedHere"] = json!(mounted);
+    }
     timezone::apply(
         exec,
         target.image_id(),
@@ -280,7 +309,7 @@ pub async fn tree(
     if args.path.parts() == Parts::Root {
         return Err(CliError::new(
             "usage",
-            "tree 需要检材内的起点，例如 /<别名> 或 /<别名>/part:0",
+            "tree 需要检材内的起点，例如 /<别名> 或 /<别名>/p0",
         ));
     }
     let target = exec.target(&args.path, LastLink::Follow).await?;
@@ -313,13 +342,19 @@ pub async fn tree(
     )
     .await?;
     task.finish(crate::task_manager::TaskOutcome::Succeeded);
-    let paths = WalkPaths::below(exec, &target).await?;
+    let paths = WalkPaths::below(&target);
     let mut items = Vec::new();
     for entry in walked.entries {
         let depth = entry.path.matches('/').count();
         let mut node = serde_json::to_value(crate::cli::wire::Camel(&entry.node))?;
         if let Some(fields) = node.as_object_mut() {
-            fields.insert("path".into(), json!(paths.address(&entry.path)));
+            fields.insert(
+                "path".into(),
+                json!(paths.address(&crate::cli::volume_names::listed_path(
+                    &entry.path,
+                    &entry.node.name
+                ))),
+            );
             fields.insert("depth".into(), json!(depth));
         }
         items.push(node);
@@ -340,41 +375,18 @@ pub async fn tree(
     Ok(Output::json(value))
 }
 
-/// The address of a path an index or search reports from the evidence root
-/// (`/<root name>/…`), with the first level by its ID where `root_ids` has it.
-pub fn address_from_root_path(
-    alias: &str,
-    root_ids: &HashMap<String, String>,
-    path: &str,
-) -> String {
-    let mut parts = path.trim_start_matches('/').splitn(2, '/');
-    let first = parts.next().unwrap_or_default();
-    let first = root_ids.get(first).map_or(first, String::as_str);
-    match parts.next() {
-        Some(rest) => format!("/{alias}/{first}/{rest}"),
-        None if first.is_empty() => format!("/{alias}"),
-        None => format!("/{alias}/{first}"),
-    }
-}
-
-/// Addresses for the paths indexes and searches report inside volumes, each
-/// volume's root looked up once.
-pub struct VolumePaths<'a> {
-    exec: &'a Exec,
+/// Addresses for the paths indexes and searches report inside volumes:
+/// `/<alias>/p<N>/…`, or `/<alias>/…` in a logical source.
+pub struct VolumePaths {
     alias: String,
-    image_id: ImageId,
-    roots: HashMap<String, String>,
-    root_ids: Option<HashMap<String, String>>,
+    names: VolumeNames,
 }
 
-impl<'a> VolumePaths<'a> {
-    pub fn new(exec: &'a Exec, alias: &str, image_id: &ImageId) -> Self {
+impl VolumePaths {
+    pub async fn new(exec: &Exec, alias: &str, image_id: &ImageId) -> Self {
         Self {
-            exec,
             alias: alias.to_owned(),
-            image_id: image_id.clone(),
-            roots: HashMap::new(),
-            root_ids: None,
+            names: VolumeNames::of_evidence(exec, image_id).await,
         }
     }
 
@@ -382,66 +394,15 @@ impl<'a> VolumePaths<'a> {
         &self.alias
     }
 
-    /// The address of `path` (`/…` from the root of `volume_key`).
-    pub async fn address(&mut self, volume_key: &str, path: &str) -> Result<String, CliError> {
-        // A logical source's volume is the evidence itself: its paths start at
-        // a root entry's name, which addresses write as the entry's ID.
-        if volume_key == ROOT_VOLUME_KEY {
-            if self.root_ids.is_none() {
-                self.root_ids = Some(root_ids(self.exec, &self.image_id).await?);
-            }
-            let ids = self.root_ids.get_or_insert_with(HashMap::new);
-            return Ok(address_from_root_path(&self.alias, ids, path));
-        }
-        if !self.roots.contains_key(volume_key) {
-            let root = volume_address(self.exec, &self.alias, &self.image_id, volume_key).await;
-            self.roots.insert(volume_key.to_owned(), root);
-        }
-        let root = self.roots.get(volume_key).map_or("", String::as_str);
-        Ok(format!("{root}{path}"))
+    pub fn names(&self) -> &VolumeNames {
+        &self.names
     }
-}
 
-/// The address of a volume's root directory, which index and search paths
-/// are relative to.
-pub async fn volume_address(
-    exec: &Exec,
-    alias: &str,
-    image_id: &ImageId,
-    volume_key: &str,
-) -> String {
-    let at_root = exec
-        .page(image_id, String::new(), None, 500)
-        .await
-        .is_ok_and(|page| page.items.iter().any(|node| node.id == volume_key));
-    if at_root && !volume_key.contains('/') {
-        return format!("/{alias}/{volume_key}");
+    /// The address of `path` (`/…` from the root of `volume_key`, empty for
+    /// the root itself).
+    pub fn address(&self, volume_key: &str, path: &str) -> String {
+        self.names.path_address(&self.alias, volume_key, path)
     }
-    match crate::cli::navigation::locate_node(exec, image_id, volume_key).await {
-        Ok(location) => cli_path(alias, &location),
-        Err(_) => format!("/{alias}/@{volume_key}"),
-    }
-}
-
-/// The IDs of the evidence root's entries, by name, where names are unique.
-pub async fn root_ids(
-    exec: &Exec,
-    image_id: &ImageId,
-) -> Result<HashMap<String, String>, CliError> {
-    let page = exec.page(image_id, String::new(), None, 500).await?;
-    let mut ids: HashMap<String, Option<String>> = HashMap::new();
-    for node in page.items {
-        if node.id.contains('/') {
-            continue;
-        }
-        ids.entry(node.name)
-            .and_modify(|id| *id = None)
-            .or_insert(Some(node.id));
-    }
-    Ok(ids
-        .into_iter()
-        .filter_map(|(name, id)| id.map(|id| (name, id)))
-        .collect())
 }
 
 pub async fn stat(
@@ -501,165 +462,6 @@ pub async fn stat(
     Ok(Output::json(value))
 }
 
-/// Partitions and volumes of each evidence item, with file system,
-/// encryption and index state.
-pub async fn volumes(exec: &Exec, args: VolumesArgs) -> Result<Output, CliError> {
-    let evidence = match &args.alias {
-        Some(alias) => vec![exec.resolve(alias.trim_start_matches('/')).await?],
-        None => {
-            let mut loaded = Vec::new();
-            for item in exec.evidence().await? {
-                loaded.push(exec.resolve(&item.alias).await?);
-            }
-            loaded
-        }
-    };
-    let indexes = crate::commands::casework::case_snapshot::snapshot_list(exec.state())
-        .await
-        .map_err(operation("snapshot_list"))?;
-    let mut rows = Vec::new();
-    for item in &evidence {
-        let info =
-            crate::commands::evidence::image::image_info(exec.state(), item.image_id.clone())
-                .await
-                .map_err(operation("image_info"))?;
-        let info = serde_json::to_value(crate::cli::wire::Camel(info))?;
-        // Each unlocked partition with the scheme it was opened with.
-        let unlocked: Vec<(u64, Value)> = info["unlockedPartitions"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| Some((item["id"].as_u64()?, item["scheme"].clone())))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let filesystems = crate::commands::filesystem::filedb::filedb_volumes(
-            exec.state(),
-            item.image_id.clone(),
-        )
-        .await
-        .map(|volumes| serde_json::to_value(crate::cli::wire::Camel(volumes)).unwrap_or_default())
-        .unwrap_or_default();
-        let filesystems = filesystems.as_array().cloned().unwrap_or_default();
-        let has_volume = |key: &str| filesystems.iter().any(|volume| volume["volumeKey"] == key);
-        let root = exec.page(&item.image_id, String::new(), None, 500).await?;
-        let single_root = root.items.len() == 1;
-        for node in root.items {
-            // A logical source (a folder or an archive) is one volume, keyed
-            // `root`, below its single root entry.
-            let logical = single_root && !has_volume(&node.id) && has_volume(ROOT_VOLUME_KEY);
-            let volume_key = if logical {
-                ROOT_VOLUME_KEY
-            } else {
-                node.id.as_str()
-            };
-            let partition = super::crypto::partition_number(&node.id).and_then(|number| {
-                info["partitions"]
-                    .as_array()
-                    .and_then(|partitions| {
-                        partitions
-                            .iter()
-                            .find(|partition| partition["id"] == number)
-                    })
-                    .cloned()
-            });
-            let kind = partition
-                .as_ref()
-                .and_then(|partition| partition["kind"].as_str())
-                .map(str::to_owned);
-            let number = super::crypto::partition_number(&node.id);
-            // An unlocked partition reads as its plaintext kind; a locked one
-            // still has its encryption header's.
-            let opened = number.and_then(|number| {
-                unlocked
-                    .iter()
-                    .find(|(id, _)| *id == u64::from(number))
-                    .map(|(_, scheme)| scheme.clone())
-            });
-            let encryption = match (opened, kind.as_deref(), number) {
-                (Some(scheme), _, _) => json!({"scheme": scheme, "state": "unlocked"}),
-                (None, Some(scheme @ ("bitlocker" | "luks" | "filevault")), Some(_)) => {
-                    json!({"scheme": scheme, "state": "locked"})
-                }
-                (None, Some("apfscontainer"), Some(number)) => {
-                    apfs_encryption(exec, &item.image_id, number).await
-                }
-                (None, _, _) => Value::Null,
-            };
-            let filesystem = filesystems
-                .iter()
-                .find(|volume| volume["volumeKey"] == volume_key)
-                .cloned();
-            let index = indexes.iter().find(|index| {
-                index.snapshot.image_id == item.image_id.as_str()
-                    && index.snapshot.volume_key == volume_key
-            });
-            let kind = if logical {
-                info["sourceFormat"].as_str().map(str::to_owned)
-            } else {
-                filesystem
-                    .as_ref()
-                    .and_then(|volume| volume["kind"].as_str().map(str::to_owned))
-                    .or(kind)
-            };
-            let mut row = json!({
-                "path": format!("/{}/{}", item.alias, node.id),
-                "evidence": item.alias,
-                "id": node.id,
-                "volumeKey": volume_key,
-                "name": node.name,
-                "kind": kind,
-                "size": node.size,
-                "label": partition.as_ref().map_or(Value::Null, |partition| partition["label"].clone()),
-                "encryption": encryption,
-                "index": index.map(index_state),
-                "indexFiles": index.map(|index| index.snapshot.entry_count),
-                // A member device of a multi-device filesystem: the volume that opens it.
-                "memberOf": partition
-                    .as_ref()
-                    .and_then(|partition| partition["memberOf"].as_u64())
-                    .map(|primary| format!("/{}/part:{primary}", item.alias)),
-            });
-            if let Some(index) = index {
-                let mut missing = Unreadable::default();
-                missing.add_indexed(&item.alias, &index.snapshot.unreadable);
-                missing.insert_into(&mut row);
-            }
-            rows.push(row);
-        }
-    }
-    Ok(Output::json(json!({ "items": rows })))
-}
-
-/// An APFS container's native encryption: locked while any of its encrypted
-/// volumes is. None when no volume is encrypted or the container is unreadable.
-async fn apfs_encryption(exec: &Exec, image_id: &ImageId, partition: u8) -> Value {
-    let volumes = match crate::commands::evidence::encrypted_volume::apfs_inspect(
-        exec.state(),
-        image_id.clone(),
-        partition,
-    )
-    .await
-    {
-        Ok(volumes) => volumes,
-        Err(error) => {
-            tracing::debug!(%image_id, partition, ?error, "APFS encryption state unavailable");
-            return Value::Null;
-        }
-    };
-    let mut encrypted = volumes.iter().filter(|volume| volume.encrypted).peekable();
-    if encrypted.peek().is_none() {
-        return Value::Null;
-    }
-    let state = if encrypted.all(|volume| volume.unlocked) {
-        "unlocked"
-    } else {
-        "locked"
-    };
-    json!({"scheme": "apfs", "state": state})
-}
-
 /// Whether an index covers its volume as it is now: `ready` does; `stale`,
 /// `truncated` and `partial` (directories could not be read) do not.
 /// `unsaved` is a complete index whose file could not be written: it answers
@@ -676,53 +478,6 @@ pub fn index_state(index: &SnapshotInfo) -> &'static str {
     } else {
         "unsaved"
     }
-}
-
-pub fn render_volumes(value: &Value) -> String {
-    let items: Vec<Value> = value["items"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| {
-                    let mut row = item.clone();
-                    row["size"] = json!(item["size"].as_u64().map(render::human_size));
-                    row["encryption"] = match item["encryption"].as_object() {
-                        Some(encryption) => json!(format!(
-                            "{} {}",
-                            render::cell(&encryption["scheme"]),
-                            if encryption["state"] == "locked" {
-                                "已锁定"
-                            } else {
-                                "已解锁"
-                            }
-                        )),
-                        None => Value::Null,
-                    };
-                    if let Some(volume) = item["memberOf"].as_str() {
-                        row["index"] = json!(format!("成员设备 → {volume}"));
-                    }
-                    row
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if items.is_empty() {
-        return "（没有卷）\n".to_owned();
-    }
-    let mut out = render::table(
-        &items,
-        &[
-            ("卷", "path"),
-            ("类型", "kind"),
-            ("大小", "size"),
-            ("加密", "encryption"),
-            ("索引", "index"),
-            ("名称", "name"),
-        ],
-    );
-    out.push_str(&unreadable::render_rows(&items));
-    out
 }
 
 fn time(item: &Value, role: &str) -> String {
@@ -793,14 +548,27 @@ pub fn render_ls(args: &LsArgs, value: &Value) -> String {
             row
         })
         .collect();
+    // What reads empty on its own volume, and what a container holds.
+    let mut notes = String::new();
+    if let Some(volume) = value["mountedHere"].as_str() {
+        notes.push_str(&format!("这里是挂载点，内容在 {volume}\n"));
+    }
+    if let Some(held) = value["holds"].as_array().filter(|held| !held.is_empty()) {
+        let held: Vec<String> = held.iter().map(render::cell).collect();
+        notes.push_str(&format!("其中的卷：{}\n", held.join("、")));
+    }
+    if !notes.is_empty() {
+        notes = crate::cli::output::paint(crate::cli::output::Role::Muted, &notes);
+    }
     if rows.is_empty() {
-        return format!("（{} 为空）\n", render::cell(&value["path"]));
+        return format!("（{} 为空）\n{notes}", render::cell(&value["path"]));
     }
     let mut out = render::table_rows(header, rows);
     out.push_str(&render::page_footer(
         value,
         &format!("ls {}", render::cell(&value["path"])),
     ));
+    out.push_str(&notes);
     out
 }
 

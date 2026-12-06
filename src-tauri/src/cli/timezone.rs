@@ -173,7 +173,16 @@ async fn display(
         }
     }
     let detected = if configured.is_none() {
-        tokio::task::spawn_blocking(move || evidence::detect(image.as_ref()))
+        let alias = match image.as_ref() {
+            Some(image) => exec
+                .evidence()
+                .await?
+                .into_iter()
+                .find(|item| item.image_id == image.id)
+                .map(|item| item.alias),
+            None => None,
+        };
+        tokio::task::spawn_blocking(move || evidence::detect(image.as_ref(), alias.as_deref()))
             .await
             .map_err(super::internal_error)?
     } else {

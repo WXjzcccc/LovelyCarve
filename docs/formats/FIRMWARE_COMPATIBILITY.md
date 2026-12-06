@@ -64,7 +64,7 @@ YAFFS1 另检索了 [FsRover](https://github.com/a1ive/FsRover) 和
 ```powershell
 @'
 {"id":"open","argv":["evidence","add","C:/samples/firmware.bin","--as","fw"]}
-{"id":"root","argv":["ls","/fw/part:0"]}
+{"id":"root","argv":["ls","/fw/p0"]}
 '@ | just run-cli --quiet batch
 ```
 

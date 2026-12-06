@@ -293,7 +293,10 @@ pub fn indexed_volumes(case_dir: &Path, image_id: &str) -> anyhow::Result<Vec<In
 /// The volumes of `image` whose files `indexed` does not list in full: those
 /// without an index, and those whose index is truncated or of an earlier state
 /// of the volume. Offline evidence has no volumes but the indexed ones.
-pub fn unindexed_volumes(image: &EvidenceSession, indexed: &[IndexedVolume]) -> Vec<VolumeKey> {
+pub fn unindexed_volumes(
+    image: &std::sync::Arc<EvidenceSession>,
+    indexed: &[IndexedVolume],
+) -> Vec<VolumeKey> {
     let offline = image.is_index_only();
     let mut volumes = if offline {
         let keys = indexed.iter().map(|volume| &*volume.volume_key);

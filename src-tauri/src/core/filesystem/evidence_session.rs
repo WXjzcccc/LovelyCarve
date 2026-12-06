@@ -37,6 +37,9 @@ pub struct EvidenceSession {
     pub(crate) bcp_import_lock: Arc<tokio::sync::Mutex<()>>,
     ntfs_deleted: Mutex<HashMap<NtfsSource, Arc<NtfsDeletedSnapshot>>>,
     ext4_volumes: parking_lot::Mutex<HashMap<Ext4Source, Arc<KeptExt4Volume>>>,
+    /// The volume table and the numbers of the volumes containers hold
+    /// (`core::filesystem::volume_table`).
+    pub(crate) volumes: parking_lot::Mutex<super::volume_table::VolumeState>,
 }
 
 impl From<DiskImage> for EvidenceSession {
@@ -85,6 +88,7 @@ impl From<Arc<DiskImage>> for EvidenceSession {
             bcp_import_lock: Arc::default(),
             ntfs_deleted: Mutex::new(HashMap::new()),
             ext4_volumes: parking_lot::Mutex::new(HashMap::new()),
+            volumes: parking_lot::Mutex::default(),
         }
     }
 }
@@ -150,10 +154,13 @@ impl EvidenceSession {
             .write()
             .entry((container_offset, volume))
             .or_insert(key);
+        // An unlocked volume's snapshots become volumes of the table.
+        self.invalidate_volume_table();
     }
 
     pub(crate) fn revoke_apfs_keys(&self) {
         self.apfs_keys.write().clear();
+        self.invalidate_volume_table();
     }
 
     /// Reuse the immutable deleted-record projection for exactly this source.

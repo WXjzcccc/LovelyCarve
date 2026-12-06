@@ -279,7 +279,7 @@ pub async fn run_with(runner: Runner<'_>, globals: &Globals) -> Result<i32, CliE
     if interactive {
         eprintln!(
             "{}",
-            output::hint("输入命令（与命令行相同，例如 ls、cd /<别名>/part:0、cat 文件），help 查看命令，exit 退出")
+            output::hint("输入命令（与命令行相同，例如 ls、cd /<别名>/p0、cat 文件），help 查看命令，exit 退出")
         );
     }
     let mut input = LineReader::spawn()?;

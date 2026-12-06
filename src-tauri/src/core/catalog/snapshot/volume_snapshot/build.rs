@@ -6,13 +6,24 @@ use super::*;
 use crate::core::common::error::Failure;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 
-/// A member device's filesystem is indexed through its first member, a
-/// logical volume through the partition that holds it.
+/// A member device's filesystem is indexed through its first member. A
+/// container (a volume group, an APFS container) has no index: each volume it
+/// holds has its own.
 fn ensure_walkable(image: &Arc<EvidenceSession>, volume_key: &str) -> anyhow::Result<()> {
     crate::core::filesystem::tree::fs_tree::ensure_not_member_device(image, volume_key)?;
-    if let Some(partition) = logical_volume_partition(volume_key) {
+    let table = crate::core::filesystem::volume_table::volume_table(image);
+    if let Some(container) = table
+        .by_key(volume_key)
+        .filter(|volume| volume.is_container())
+    {
+        let held: Vec<&str> = table
+            .held_by(container.number)
+            .map(|volume| volume.name())
+            .collect();
         anyhow::bail!(Failure::invalid_input(format!(
-            "逻辑卷 {volume_key} 随所在分区 {partition} 建立索引"
+            "{} 是容器，没有自己的索引；其中的卷各自建立索引：{}",
+            container.name(),
+            held.join("、")
         )));
     }
     Ok(())
@@ -84,16 +95,14 @@ pub fn walk_volume(
         }
     }
 
-    // APFS containers get the same treatment: per volume, one streaming pass
-    // over the catalog B-tree (OMAP preloaded) plus an in-memory tree rebuild,
-    // instead of the generic walk that pays a root-to-leaf path resolution per
+    // APFS volumes get the same treatment: one streaming pass over the
+    // catalog B-tree (OMAP preloaded) plus an in-memory tree rebuild, instead
+    // of the generic walk that pays a root-to-leaf path resolution per
     // directory and a B-tree descent per child for the inode join — hours on
     // a large E01. Cancellation propagates; any other failure falls back to
     // the generic walker below.
-    if crate::core::catalog::snapshot::volume_snapshot_apfs::apfs_container_for_key(
-        image, volume_key,
-    )
-    .is_some()
+    if crate::core::catalog::snapshot::volume_snapshot_apfs::apfs_volume_for_key(image, volume_key)
+        .is_some()
     {
         match crate::core::catalog::snapshot::volume_snapshot_apfs::walk_apfs_volume(
             image,

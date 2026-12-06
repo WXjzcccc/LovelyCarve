@@ -7,6 +7,18 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **不兼容：检材内的地址改为平铺的卷编号。** 一份检材的全部卷在检材下并列，地址写 `/<别名>/p<N>/<路径>`：分区表的表项按分区号编号（`p2` 即分区 2，从 0 起），LVM 逻辑卷、APFS 卷与 APFS 快照接在最大的分区号之后，卷组与 APFS 容器不再是路径的一级（原 `/srv/part:2/ubuntu-lv/etc/fstab` 现写 `/srv/p3/etc/fstab`）。容器内各卷的编号保存在案件里，解锁后出现的卷取下一个空号。目录、归档、AD1 与备份类检材去掉卷这一层（`/formats/NTFS.md`）。`part:N`、`lvm:N:M`、`unsupported:N`、`folder:` 等旧写法不再接受，报错给出新写法；节点 ID、卷键、`lovelycarve://` 链接、插件协议与已有分析记录不变。桌面端目录树、地址栏、搜索、时间线与任务中心同样把卷显示为「分区 N」，复制的完整路径以 `/p<N>` 开头。
+- 卷索引以卷为单位：逻辑卷与 APFS 卷各有自己的索引，卷组与 APFS 容器所在的分区没有；`index build`、全局搜索与时间线按卷选择。含 LVM 或 APFS 容器的检材在已有案件中需要重建卷索引。
+- CLI 的所有结果都从卷表生成地址，印出来的 `path` 与 `address` 都能原样使用：`results rows` 的来源地址、`analyze ls` 的目标（新增 `path`，`analyze run --target` 也接受这个地址）、时区来源、任务、索引与未索引的卷。`volumes` 输出整张卷表：卷名 `title`、文件系统的卷标与 UUID、识别出的系统的挂载点 `mounts`、所在容器 `in` 与容器包含的卷 `holds`。
+- 地址写错时，CLI 的 `notFound` 一次给出改对所需的信息：卷表、旧 ID / 逻辑卷名 / 设备名 / 盘符所指的卷、目录里相近的名称、同一路径存在的其他卷，以及路径穿过系统挂载点时挂在那里的卷（`details` 中的 `volumes`、`suggested`、`similar`、`elsewhere`、`mounted`、`holds`）。列出系统挂载点（在所在卷里是空目录）时结果带 `mountedHere`。
+- Python 读取库的 `image.volumes` 与卷表同序同名：`volume.name` 为 `p<N>`，新增 `volume.number`、`volume.title` 与 `volume.container`，`image.volume("p3")` 按卷名取卷，逻辑卷的 `filesystem` 与 `size` 取自卷表。
+
+### Fixed
+
+- `/etc/fstab` 用 `/dev/disk/by-uuid/`、`by-label/`、`by-partuuid/` 与 `by-id/dm-uuid-LVM-…` 写设备时，识别出的系统也能对应到挂载的卷（此前只认出 `UUID=`、`LABEL=` 与 `/dev/mapper/…` 等写法，`/boot` 这类挂载点因此缺失）。
+
 ## [1.7.0] - 2026-12-06
 
 ### Added

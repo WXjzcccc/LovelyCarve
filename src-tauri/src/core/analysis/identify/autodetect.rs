@@ -27,11 +27,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::core::analysis::identify::os_detect::{self, OsFamily, SYSTEM_VERSION_PLIST};
 use crate::core::analysis::identify::os_detect_adapters::{
-    apfs_roots, kind_str, supports_os_detect, Fingerprint, MAX_NESTED_SYSTEM_ROOTS,
+    kind_str, supports_os_detect, Fingerprint, MAX_NESTED_SYSTEM_ROOTS,
 };
 use crate::core::evidence::image::{ImageFormat, Partition, PartitionKind};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{self, NodeKind};
+use crate::core::filesystem::volume_table::{apfs_volumes_of, volume_label, volume_table};
 use crate::core::filesystem::volumes::lvm::{LvmLogicalVolume, LvmVolume};
 
 pub use backup::BackupConclusion;
@@ -301,26 +302,20 @@ fn walk_partitions(
         match partition.kind {
             PartitionKind::ApfsContainer => {
                 let root_id = format!("part:{}", partition.id);
-                match apfs_roots(image, &root_id) {
-                    Ok(nodes) if nodes.is_empty() => out.push(unsupported_partition(partition)),
-                    Ok(nodes) => {
-                        for node in nodes {
-                            ensure_active(cancel)?;
-                            out.push(probe_root(
-                                image,
-                                node.id,
-                                partition.id,
-                                node.name,
-                                kind_str(partition.kind).to_owned(),
-                                fstype::partition_ftype(partition.kind),
-                            ));
-                        }
-                    }
-                    Err(error) => {
-                        let mut entry = unsupported_partition(partition);
-                        entry.error = Some(error.to_string());
-                        out.push(entry);
-                    }
+                let volumes = apfs_volumes_of(image, &root_id);
+                if volumes.is_empty() {
+                    out.push(unsupported_partition(partition));
+                }
+                for volume in volumes {
+                    ensure_active(cancel)?;
+                    out.push(probe_root(
+                        image,
+                        volume.node.id.clone(),
+                        partition.id,
+                        volume.label(),
+                        kind_str(partition.kind).to_owned(),
+                        fstype::partition_ftype(partition.kind),
+                    ));
                 }
             }
             PartitionKind::Lvm => {
@@ -377,10 +372,9 @@ fn probe_logical_volume(
     partition: &Partition,
     logical_volume: &LvmLogicalVolume,
 ) -> PartitionPlatform {
-    let label = format!(
-        "LV {}/{} · {}",
-        partition.id, logical_volume.index, logical_volume.name
-    );
+    let label = volume_table(image)
+        .by_key(&format!("lvm:{}:{}", partition.id, logical_volume.index))
+        .map_or_else(|| logical_volume.name.clone(), |volume| volume.label());
     let kind = format!("lvm:{}", kind_str(logical_volume.kind));
     if !supports_os_detect(logical_volume.kind) {
         return PartitionPlatform {
@@ -500,10 +494,7 @@ fn unsupported_partition(partition: &Partition) -> PartitionPlatform {
 }
 
 fn partition_label(partition: &Partition) -> String {
-    partition
-        .label
-        .clone()
-        .unwrap_or_else(|| format!("分区{}", partition.id))
+    volume_label(u32::from(partition.id), partition.label.as_deref())
 }
 
 // ----- Archive and backup detection ----------------------------------------------

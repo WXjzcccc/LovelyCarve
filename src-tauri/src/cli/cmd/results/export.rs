@@ -17,7 +17,7 @@ use super::{
     ExportArgs, ExportFormat, Filters,
 };
 use crate::{
-    cli::{CliError, Output},
+    cli::{volume_names::VolumeNames, CliError, Output},
     core::analysis::results::{
         record_query::{self, StoredRecord, MAX_PAGE_LIMIT},
         result_read::RowsPage,
@@ -50,6 +50,7 @@ pub fn export_rows(source: &ResultSource, export: &ExportArgs) -> Result<Output,
     let Some(connection) = source.records(&image_id)? else {
         return Err(source.not_produced(&image_id, &export.scope.record_type));
     };
+    let names = source.names(&image_id);
     let mut media_files: u64 = 0;
     let scope = read_scope(&export.scope);
     let filters = Filters::parse(&export.filter)?;
@@ -80,7 +81,7 @@ pub fn export_rows(source: &ResultSource, export: &ExportArgs) -> Result<Output,
                 writeln!(writer, "{}", csv_line(&header))?;
             }
             for item in &current.items {
-                write_record(&mut writer, export.format, item, &current, &alias)?;
+                write_record(&mut writer, export.format, item, &current, &alias, &names)?;
                 if let Some(media) = &export.media {
                     media_files += save_media(&connection, media.as_path(), item, &current)?;
                 }
@@ -172,12 +173,13 @@ fn write_record(
     item: &StoredRecord,
     page: &RowsPage,
     alias: &str,
+    names: &VolumeNames,
 ) -> Result<(), CliError> {
     let mut sources = serde_json::to_value(&item.sources)?;
-    address_sources(&mut sources, alias);
+    address_sources(&mut sources, alias, names);
     let files = super::source::file_fields(&page.columns);
     let mut values = serde_json::to_value(&item.values)?;
-    super::source::address_file_values(&mut values, &files, alias);
+    super::source::address_file_values(&mut values, &files, alias, names);
     match format {
         ExportFormat::Jsonl => {
             let mut value = serde_json::to_value(item)?;

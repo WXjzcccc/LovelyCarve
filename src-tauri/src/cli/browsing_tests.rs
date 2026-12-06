@@ -25,17 +25,16 @@ fn indexed_children(
 }
 
 #[tokio::test]
-async fn root_id_paths_preserve_names_check_all_pages_and_do_not_alias_nested_ids() {
+async fn volume_names_resolve_in_every_spelling_over_all_pages_and_ids_do_not() {
     use crate::core::catalog::volume_index::test_support::node as test_node;
-    let label = "数据卷 (Archive) · 备份";
     let mut page = |parent: String, cursor: Option<String>, _| {
         let (items, next_cursor) = match (parent.as_str(), cursor.as_deref()) {
             ("", None) => (
-                vec![test_node("part:0", label, NodeKind::Dir)],
+                vec![test_node("part:0", "p0", NodeKind::Dir)],
                 Some("next".into()),
             ),
-            ("", Some("next")) => (vec![test_node("part:2", label, NodeKind::Dir)], None),
-            ("part:2", None) => (
+            ("", Some("next")) => (vec![test_node("lvm:0:0", "p2", NodeKind::Dir)], None),
+            ("lvm:0:0", None) => (
                 vec![test_node("file-id", "report.txt", NodeKind::File)],
                 None,
             ),
@@ -48,19 +47,20 @@ async fn root_id_paths_preserve_names_check_all_pages_and_do_not_alias_nested_id
             truncated: false,
         }))
     };
-    let volume = vec![(label.into(), "part:2".into())];
-    for path in ["/part:2", "part:2", "/part:0/../part:2"] {
+    let volume = vec![("p2".into(), "lvm:0:0".into())];
+    for path in ["/p2", "p2", "/p0/../p2", "/P2", "/分区2", "/分区 2"] {
         assert_eq!(
             resolve(&[], path, LastLink::Follow, &mut page, insensitive)
                 .await
                 .unwrap(),
-            volume
+            volume,
+            "{path}"
         );
     }
     assert_eq!(
         resolve(
             &volume,
-            "/part:2/report.txt",
+            "/p2/report.txt",
             LastLink::Follow,
             &mut page,
             insensitive
@@ -68,12 +68,13 @@ async fn root_id_paths_preserve_names_check_all_pages_and_do_not_alias_nested_id
         .await
         .unwrap(),
         vec![
-            (label.into(), "part:2".into()),
+            ("p2".into(), "lvm:0:0".into()),
             ("report.txt".into(), "file-id".into())
         ]
     );
-    for path in [format!("/{label}"), "/part:99".into(), "/PART:2".into()] {
-        assert!(resolve(&[], &path, LastLink::Follow, &mut page, |_| {
+    // Node ids are not names, at the root or below it.
+    for path in ["/lvm:0:0", "/part:0", "/p99"] {
+        assert!(resolve(&[], path, LastLink::Follow, &mut page, |_| {
             std::future::ready(Ok(false))
         })
         .await
@@ -84,31 +85,6 @@ async fn root_id_paths_preserve_names_check_all_pages_and_do_not_alias_nested_id
             .await
             .is_err()
     );
-
-    // A later page may have a real name equal to an earlier node's ID.
-    // Neither interpretation may silently win, in either listing order.
-    for reverse in [false, true] {
-        let mut page = |_: String, cursor: Option<String>, _| {
-            let first = cursor.is_none();
-            std::future::ready(Ok(FsNodePage {
-                items: vec![if first != reverse {
-                    test_node("part:0", label, NodeKind::Dir)
-                } else {
-                    test_node("part:2", "part:0", NodeKind::Dir)
-                }],
-                next_cursor: first.then(|| "next".into()),
-                total: None,
-                truncated: false,
-            }))
-        };
-        assert!(
-            resolve(&[], "/part:0", LastLink::Follow, &mut page, insensitive)
-                .await
-                .unwrap_err()
-                .message
-                .contains("不唯一")
-        );
-    }
 }
 
 #[tokio::test]

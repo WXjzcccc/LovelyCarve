@@ -55,7 +55,7 @@ pub(crate) fn ensure_not_member_device(
         .and_then(|partition| partition.member_of)
     {
         anyhow::bail!(Failure::invalid_input(format!(
-            "分区 {id} 是多设备文件系统的成员设备，文件系统从 part:{primary} 浏览"
+            "分区 {id} 是多设备文件系统的成员设备，文件系统从分区 {primary} 浏览"
         )));
     }
     Ok(())
@@ -153,14 +153,15 @@ pub(super) fn children_for_image_with_options(
     }
 
     if parent_id.trim().is_empty() || parent_id == "root" {
-        let mut nodes: Vec<FsNode> = image
-            .info()
-            .partitions
+        // Every volume side by side: the partition table's entries, then the
+        // volumes their containers hold.
+        let mut nodes: Vec<FsNode> = volume_table(image)
+            .volumes()
             .iter()
-            .map(|partition| partition_node(image, partition))
+            .map(|volume| volume.node.clone())
             .collect();
         // Surface the gaps between/around partitions (and the image tail) as
-        // virtual “Unused space N” files alongside the partitions.
+        // virtual `gap<N>` files alongside the volumes.
         if options.include_unallocated_nodes {
             nodes.extend(disk_gap_nodes(image));
         }
@@ -421,7 +422,9 @@ pub(super) fn children_for_image_with_options(
                 partition,
             )?
             .root_children(),
-            PartitionKind::ApfsContainer => apfs_browse_nodes(image, partition),
+            // The container's volumes and snapshots are volumes of their own,
+            // listed at the evidence root; the container keeps its free space.
+            PartitionKind::ApfsContainer => Ok(Vec::new()),
             PartitionKind::HfsPlus | PartitionKind::HfsX => {
                 HfsPlusVolume::open(Arc::clone(image), partition)?.root_children()
             }
@@ -433,12 +436,11 @@ pub(super) fn children_for_image_with_options(
                 ZfsVolume::open(Arc::clone(image), partition)?.partition_children()
             }
             PartitionKind::Lvm => {
-                // LVM has no filesystem of its own; its unallocated space is
-                // the VG-level PE gap, appended here, not the FS-level node.
+                // LVM has no filesystem of its own, and its logical volumes are
+                // volumes of their own, listed at the evidence root. What the
+                // partition keeps is the VG-level PE gap, not an FS-level node.
                 let lvm = LvmVolume::open(image, partition)?;
-                let mut nodes = lvm.logical_volume_nodes()?;
-                nodes.extend(lvm.vg_unalloc_nodes());
-                Ok(nodes)
+                Ok(lvm.vg_unalloc_nodes())
             }
             PartitionKind::Ntfs => ntfs_root_children(image, partition, options),
             PartitionKind::Refs => RefsVolume::open(Arc::clone(image), partition)?.root_children(),

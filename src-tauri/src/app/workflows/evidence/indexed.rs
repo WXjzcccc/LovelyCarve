@@ -38,10 +38,13 @@ pub(super) async fn open_indexed_evidence(
         (case.dir.clone(), evidence, records)
     };
     let checked_records = records.clone();
-    let session =
-        tokio::task::spawn_blocking(move || restore_indexed_session(evidence, &checked_records))
-            .await
-            .map_err(|error| AppError::task_panicked("open offline indexes", error))??;
+    let numbers_dir = case_dir.clone();
+    let session = tokio::task::spawn_blocking(move || {
+        let numbers = super::volumes::saved_numbers(&numbers_dir, &evidence.image_id);
+        restore_indexed_session(evidence, &checked_records, &numbers)
+    })
+    .await
+    .map_err(|error| AppError::task_panicked("open offline indexes", error))??;
     let Some(session) = session else {
         return Ok(None);
     };
@@ -68,18 +71,22 @@ pub(super) async fn open_indexed_evidence(
     Ok(Some(session))
 }
 
+/// The roots of the verified indexes, each named `p<N>` as the evidence root
+/// listed its volume (`numbers` holds the case's numbers of contained
+/// volumes).
 fn restore_indexed_session(
     evidence: EvidenceRef,
     records: &[(VolumeRecord, PathBuf)],
+    numbers: &std::collections::BTreeMap<String, u32>,
 ) -> anyhow::Result<Option<EvidenceSession>> {
     let mut roots = Vec::new();
     for (record, index) in records {
         match verified_index(record, index) {
             Ok(()) => roots.push(FsNode {
                 id: record.volume_key.clone(),
-                name: record.volume_key.strip_prefix("part:").map_or_else(
+                name: super::volumes::saved_number(numbers, &record.volume_key).map_or_else(
                     || record.volume_key.clone(),
-                    |number| format!("分区{number}"),
+                    crate::core::filesystem::volume_table::volume_name,
                 ),
                 parent_id: None,
                 kind: NodeKind::Dir,

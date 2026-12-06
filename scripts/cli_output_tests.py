@@ -23,7 +23,7 @@ def test_output(cli, root):
         database.execute("INSERT INTO tree VALUES (?, ?, ?)", (1423, "pve-ssl.pem", b"synthetic record"))
     database.close()
     scope = ("--image", evidence, "--tz", "UTC")
-    folder = "/System32/folder:"
+    folder = "/System32"
 
     # People get tables and a footer that says how to read on.
     text = cli.run(*scope, "ls", folder, "--limit", "5").stdout
@@ -75,7 +75,7 @@ def test_output(cli, root):
     notes.mkdir()
     (notes / "page.txt").write_bytes(b"fixture\n")
     (notes / "broken.txt").write_bytes(b"ab\xff\xfecd\n")
-    page = "/Notes/folder:/page.txt"
+    page = "/Notes/page.txt"
     whole = cli.run("--image", notes, "text", page)
     assert whole.stdout == "fixture\n" and "--offset" not in whole.stderr, whole
     for quiet in ((), ("-q",)):
@@ -85,7 +85,7 @@ def test_output(cli, root):
     assert events.stdout == "fixt\n" and all(json.loads(line) for line in events.stderr.splitlines()), events
     paged = cli.run("--image", notes, "--json", "text", page, "--max-bytes", "4")
     assert json.loads(paged.stdout)["nextOffset"] == 4 and not paged.stderr, paged
-    broken = cli.run("--image", notes, "-q", "text", "/Notes/folder:/broken.txt", "--encoding", "utf-8")
+    broken = cli.run("--image", notes, "-q", "text", "/Notes/broken.txt", "--encoding", "utf-8")
     assert broken.stdout == "ab��cd\n", broken
     assert "U+FFFD" in broken.stderr and "--encoding" in broken.stderr and "--offset" not in broken.stderr, broken
 

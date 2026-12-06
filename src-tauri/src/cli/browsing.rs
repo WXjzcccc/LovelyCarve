@@ -13,10 +13,13 @@ pub use crate::core::filesystem::tree::path_resolution::LastLink;
 pub(super) use crate::core::filesystem::tree::path_resolution::{display_path, volume_root};
 use crate::{
     commands::filesystem::filesystem_page::FsNodePage,
-    core::filesystem::tree::{
-        fs_tree::{FsNode, NodeKind},
-        path_resolution::{CaseRule, FollowedLink, PathError, PathResolution, MAX_LINKS},
-        unreadable::{UnreadableDirectories, UnreadableDirectory},
+    core::filesystem::{
+        tree::{
+            fs_tree::{FsNode, NodeKind},
+            path_resolution::{CaseRule, FollowedLink, PathError, PathResolution, MAX_LINKS},
+            unreadable::{UnreadableDirectories, UnreadableDirectory},
+        },
+        volume_table::volume_key_of_node,
     },
 };
 
@@ -79,6 +82,40 @@ pub(super) async fn resolve<F, Fut, C, CFut>(
     path: &str,
     last_link: LastLink,
     page: &mut F,
+    case_insensitive: C,
+) -> Result<Vec<(String, String)>, CliError>
+where
+    F: FnMut(String, Option<String>, usize) -> Fut,
+    Fut: Future<Output = Result<FsNodePage, CliError>>,
+    C: FnMut(String) -> CFut,
+    CFut: Future<Output = Result<bool, CliError>>,
+{
+    let resolution = PathResolution::new(current, path, last_link);
+    drive(resolution, page, case_insensitive).await
+}
+
+/// Resolve `path` below the root entry `root` of a logical source, which
+/// neither `/` nor `..` leaves.
+pub(super) async fn resolve_within<F, Fut, C, CFut>(
+    root: &[(String, String)],
+    path: &str,
+    last_link: LastLink,
+    page: &mut F,
+    case_insensitive: C,
+) -> Result<Vec<(String, String)>, CliError>
+where
+    F: FnMut(String, Option<String>, usize) -> Fut,
+    Fut: Future<Output = Result<FsNodePage, CliError>>,
+    C: FnMut(String) -> CFut,
+    CFut: Future<Output = Result<bool, CliError>>,
+{
+    let resolution = PathResolution::within(root, path, last_link);
+    drive(resolution, page, case_insensitive).await
+}
+
+async fn drive<F, Fut, C, CFut>(
+    mut resolution: PathResolution,
+    page: &mut F,
     mut case_insensitive: C,
 ) -> Result<Vec<(String, String)>, CliError>
 where
@@ -87,7 +124,6 @@ where
     C: FnMut(String) -> CFut,
     CFut: Future<Output = Result<bool, CliError>>,
 {
-    let mut resolution = PathResolution::new(current, path, last_link);
     while let Some(mut lookup) = resolution.next_lookup() {
         let parent = lookup.parent().to_owned();
         let listed = async {
@@ -177,8 +213,9 @@ fn path_error(error: PathError) -> CliError {
 }
 
 /// Locate an unindexed ID through directory pages, preserving duplicate names.
-/// Partition-qualified IDs only search their own partition. Bounds and read
-/// failures are reported, rather than returning a partial ancestor chain.
+/// An ID that names its volume (`ext4:lvm:2:0:12`, `ntfs:part:0:5`) only
+/// searches that volume. Bounds and read failures are reported, rather than
+/// returning a partial ancestor chain.
 pub(super) async fn locate_id<F, Fut>(
     target: &str,
     cancellation: &CancellationToken,
@@ -191,11 +228,12 @@ where
     if target.is_empty() || target == "root" {
         return Ok(Vec::new());
     }
-    let parts = target.split(':').collect::<Vec<_>>();
-    let partition = parts
-        .windows(2)
-        .find(|pair| pair[0] == "part")
-        .map(|pair| format!("part:{}", pair[1]));
+    let volume = volume_key_of_node(target);
+    let other_volume = |id: &str| {
+        volume
+            .as_ref()
+            .is_some_and(|volume| volume_key_of_node(id).as_ref() != Some(volume))
+    };
     let mut queue = VecDeque::from([Vec::<(String, String)>::new()]);
     let mut visited = HashSet::new();
     let mut examined = 0usize;
@@ -229,10 +267,7 @@ where
                 examined += 1;
                 let found = node.id == target;
                 if found || node.kind == NodeKind::Dir {
-                    if !found
-                        && location.is_empty()
-                        && partition.as_ref().is_some_and(|id| *id != node.id)
-                    {
+                    if !found && location.is_empty() && other_volume(&node.id) {
                         continue;
                     }
                     let mut child = location.clone();

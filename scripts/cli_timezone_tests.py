@@ -11,7 +11,7 @@ import tarfile
 
 from cli_support import Cli, request
 
-PATH = "/nas/folder:/report.txt"
+PATH = "/nas/report.txt"
 
 
 def check(node, offset, hour):
@@ -76,7 +76,7 @@ def test_timezones(cli, root):
     check(get("--tz", "America/New_York"), "-04:00", "20")
     check(get("--tz", "-03:00"), "-03:00", "21")
     assert "T05:45:00" in get("--tz", "+05:45")["timestamps"]["modified"]
-    for arguments in (["ls", "/nas/folder:"], ["tree", "/nas", "--depth", "3"]):
+    for arguments in (["ls", "/nas"], ["tree", "/nas", "--depth", "3"]):
         listed = cli.json("--image", evidence, *arguments)
         assert listed["timestampDisplay"]["timeZones"][0]["zone"] == "Asia/Shanghai", listed
         assert all("timestampDisplay" not in item for item in listed["items"]), listed
@@ -181,7 +181,7 @@ def test_timezones(cli, root):
         entry.size = len(tzif)
         output.addfile(entry, io.BytesIO(tzif))
     assert cli.json("--image", archive, "tz")["effective"]["source"] == "evidenceTzif"
-    check(cli.json("--image", archive, "stat", "/symlink/tar:/report.txt"), "+09:00", "09")
+    check(cli.json("--image", archive, "stat", "/symlink/report.txt"), "+09:00", "09")
 
     # Android-style /etc and a relocated /usr are read in the evidence's own
     # namespace, through bounded relative, absolute and chained directory links.
@@ -199,7 +199,7 @@ def test_timezones(cli, root):
         if source != "evidenceTzif":
             # Reading follows the same directory links detection used.
             alias = name.split(".")[0]
-            assert cli.json("--image", linked, "text", f"/{alias}/tar:/etc/timezone")["text"] == "Asia/Tokyo\n"
+            assert cli.json("--image", linked, "text", f"/{alias}/etc/timezone")["text"] == "Asia/Tokyo\n"
 
     long_chain = {"etc": "link0", **{f"link{index}": f"link{index + 1}" for index in range(41)}}
     long_chain["link41"] = "system/etc"

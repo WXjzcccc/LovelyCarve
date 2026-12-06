@@ -3,6 +3,7 @@ import { tr } from '../../../composables/useLocale';
 import { computed, type Ref } from 'vue';
 import { useCaseSnapshots } from '../../cases/api';
 import { unreadableDirectoryLines } from '../../../lib/models/unreadableDirectories';
+import { volumeKeyOfNode } from '../../../lib/models/volumeNames';
 import type { ImageId } from '../../../lib/ipc/ids';
 
 interface StackFrame {
@@ -17,13 +18,10 @@ export interface SnapshotStatus {
   unreadable?: string;
 }
 
+/** The key of the index that holds node `id`: its volume's (every partition, logical volume and APFS
+ *  volume has an index of its own), else `root` for a folder, an archive or another logical source. */
 export function volumeKeyOfId(id: string): string {
-  if (id.startsWith('part:')) return id;
-  const part = id.match(/(?:^|:)part:(\d+)(?::|$)/);
-  if (part) return `part:${part[1]}`;
-  const lvm = id.match(/(?:^|:)lvm:(\d+):/);
-  if (lvm) return `part:${lvm[1]}`;
-  return 'root';
+  return volumeKeyOfNode(id) ?? 'root';
 }
 
 export function useVolumeSnapshotStatus(options: {
@@ -32,10 +30,9 @@ export function useVolumeSnapshotStatus(options: {
 }) {
   const { activeCase, snapshots, buildProgress } = useCaseSnapshots();
 
-  // Partition roots key by their `part:N` id (one snapshot per partition covers
-  // the whole volume, incl. LVM logical volumes inside it); docker / folder
-  // evidence keys by `root`. Flat mode can jump from root to a deep fs node, so
-  // derive from id shape instead of relying on stack prefixes.
+  // Volume roots key by their own volume key; docker / folder evidence keys by
+  // `root`. Flat mode can jump from root to a deep fs node, so derive from id
+  // shape instead of relying on stack prefixes.
   const volumeKey = computed<string | null>(() => {
     const frame = options.stack.value[1];
     if (!frame) return null;

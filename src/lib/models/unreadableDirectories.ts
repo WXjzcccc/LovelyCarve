@@ -1,6 +1,7 @@
 // The live directories a result lacks because they could not be read, as the interface names them.
 import { sourceText, type Translator } from '../../i18n/translate';
 import type { UnreadableDirectories, UnreadableDirectory } from '../ipc/fs/types';
+import { volumeKeyLabel } from './volumeNames';
 
 /**
  * A directory's path in its volume. One whose own MFT record could not be read has no path and
@@ -12,11 +13,13 @@ export function unreadableDirectoryName(directory: UnreadableDirectory, tr: Tran
   return record === undefined ? tr("根目录") : tr("MFT 记录 {0}", { 0: record });
 }
 
-/** The directories a result names, one a line, with what the reader reported. */
+/** The directories a result names, one a line, after their volume (分区 N) and with what the reader
+ *  reported. */
 export function unreadableDirectoryLines(unreadable: UnreadableDirectories, tr: Translator = sourceText): string {
   const lines = unreadable.directories.map(directory => {
     const name = unreadableDirectoryName(directory, tr);
-    return tr("{0}：{1}", { 0: directory.volume_key ? `${directory.volume_key} ${name}` : name, 1: directory.error });
+    const volume = directory.volume_key ? volumeKeyLabel(directory.volume_key, undefined, tr) : '';
+    return tr("{0}：{1}", { 0: volume ? `${volume} ${name}` : name, 1: directory.error });
   });
   const unnamed = unreadable.count - unreadable.directories.length;
   if (unnamed > 0) lines.push(tr("另有 {0} 个", { 0: unnamed.toLocaleString() }));

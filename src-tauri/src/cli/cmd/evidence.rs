@@ -99,8 +99,8 @@ pub struct AddArgs {
     )]
     #[serde(default)]
     pub paths: Vec<HostPath>,
-    /// Open an image file from within evidence (`/<alias>/<volume>/<path>`) without exporting it first. Repeatable.
-    #[arg(help = "检材内的镜像文件（/<别名>/<卷>/<路径>），不导出直接打开为检材（可重复）")]
+    /// Open an image file from within evidence (`/<alias>/p<N>/<path>`) without exporting it first. Repeatable.
+    #[arg(help = "检材内的镜像文件（/<别名>/p<N>/<路径>），不导出直接打开为检材（可重复）")]
     #[arg(long, value_parser = parse_address, value_name = "地址")]
     #[serde(default)]
     pub nested: Vec<Address>,
@@ -346,7 +346,7 @@ async fn nested_locator(exec: &Exec, address: &Address) -> Result<String, CliErr
     let [.., (_, directory), (name, node)] = target.location.as_slice() else {
         return Err(CliError::new(
             "usage",
-            "--nested 需要检材内的镜像文件，例如 /<别名>/part:0/<路径>/<文件>",
+            "--nested 需要检材内的镜像文件，例如 /<别名>/p0/<路径>/<文件>",
         ));
     };
     crate::commands::evidence::image::image_nested_path(

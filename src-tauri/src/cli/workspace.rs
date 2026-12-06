@@ -19,7 +19,11 @@ use super::{
 };
 use crate::{
     app::workflows::casework::CaseOption,
-    core::{casework::case::evidence_path_key, common::ids::ImageId},
+    core::{
+        casework::case::evidence_path_key,
+        common::ids::ImageId,
+        filesystem::volume_table::{is_logical, is_logical_root, VolumeTable},
+    },
     host::State,
 };
 
@@ -103,9 +107,10 @@ impl Target {
     }
 
     /// The volume whose index holds the node, and the way from that volume's
-    /// root down to the node: the outermost volume root on the way, since a
-    /// partition's index also holds the logical volumes, APFS volumes and
-    /// btrfs subvolumes inside it. `None` in a folder or an archive.
+    /// root down to the node: the outermost volume root on the way, the
+    /// volume at the evidence root, since its index also holds the btrfs
+    /// subvolumes, HAMMER snapshots and HAMMER2 PFSs inside it. `None` in a
+    /// folder or an archive.
     pub fn index_volume(&self) -> Option<(&str, &[(String, String)])> {
         let root = self
             .location
@@ -134,18 +139,18 @@ impl Target {
     }
 }
 
-/// The address of a node: the alias, then the evidence root's child by its
-/// ID (stable and ASCII, unlike the localized volume names) and the names
-/// below it.
+/// The address of a node: the alias, then the names from the evidence root
+/// down to it, the first one a volume's `p<N>`. The root entry of a logical
+/// source (a folder, an archive) is the evidence itself and adds no level.
 pub fn cli_path(alias: &str, location: &[(String, String)]) -> String {
     let mut path = format!("/{alias}");
-    for (index, (name, id)) in location.iter().enumerate() {
+    let below = match location.split_first() {
+        Some(((_, id), rest)) if is_logical_root(id) => rest,
+        _ => location,
+    };
+    for (name, _) in below {
         path.push('/');
-        if index == 0 && !id.is_empty() && !id.contains('/') {
-            path.push_str(id);
-        } else {
-            path.push_str(name);
-        }
+        path.push_str(name);
     }
     path
 }
@@ -536,26 +541,31 @@ impl Exec {
         match address.parts() {
             Parts::Root => Err(CliError::new(
                 "usage",
-                "这里需要检材内的路径，例如 /<别名>/part:0/…；evidence ls 列出别名",
+                "这里需要检材内的路径，例如 /<别名>/p0/…；evidence ls 列出别名",
             )),
             Parts::Path { alias, path } => {
                 let evidence = self.resolve(alias).await?;
-                let location = self
-                    .locate(&evidence.image_id, path, last_link)
-                    .await
-                    .map_err(|error| in_address(error, &evidence.alias))?;
-                Ok(Target { evidence, location })
+                match self.locate(&evidence.image_id, path, last_link).await {
+                    Ok(location) => Ok(Target { evidence, location }),
+                    Err(error) => {
+                        Err(super::addressing::explain(self, &evidence, path, error).await)
+                    }
+                }
             }
             Parts::Node { alias, node_id } => {
                 let evidence = self.resolve(alias).await?;
-                let location =
-                    super::navigation::locate_node(self, &evidence.image_id, node_id).await?;
-                Ok(Target { evidence, location })
+                match super::navigation::locate_node(self, &evidence.image_id, node_id).await {
+                    Ok(location) => Ok(Target { evidence, location }),
+                    Err(error) => {
+                        Err(super::addressing::explain_node(self, &evidence, node_id, error).await)
+                    }
+                }
             }
         }
     }
 
-    /// Resolve `path` from the evidence root.
+    /// Resolve `path` from the evidence root: the root's volumes, or for a
+    /// logical source the entries below its single root entry.
     pub async fn locate(
         &self,
         image_id: &ImageId,
@@ -566,31 +576,31 @@ impl Exec {
         let mut page = |parent_id: String, cursor, page_size| {
             self.page(image_id, parent_id, cursor, page_size)
         };
-        browsing::resolve(&[], path, last_link, &mut page, |parent| {
-            super::navigation::case_insensitive(Arc::clone(&image), parent)
-        })
-        .await
-        .map_err(|error| super::msys::explain(error, path))
+        let case_insensitive =
+            |parent| super::navigation::case_insensitive(Arc::clone(&image), parent);
+        let resolved = if is_logical(&image) {
+            let root = self.page(image_id, String::new(), None, 2).await?;
+            match root.items.as_slice() {
+                [root] => {
+                    let root = [(root.name.clone(), root.id.clone())];
+                    browsing::resolve_within(&root, path, last_link, &mut page, case_insensitive)
+                        .await
+                }
+                _ => browsing::resolve(&[], path, last_link, &mut page, case_insensitive).await,
+            }
+        } else {
+            browsing::resolve(&[], path, last_link, &mut page, case_insensitive).await
+        };
+        resolved.map_err(|error| super::msys::explain(error, path))
     }
-}
 
-/// A name a directory does not hold, said with the directory's address.
-fn in_address(mut error: CliError, alias: &str) -> CliError {
-    let Some(details) = error.details.as_ref() else {
-        return error;
-    };
-    let (Some(missing), Some(parent)) = (details["missing"].as_str(), details["parent"].as_array())
-    else {
-        return error;
-    };
-    let parent: Vec<(String, String)> = parent
-        .iter()
-        .filter_map(|pair| Some((pair[0].as_str()?.to_owned(), pair[1].as_str()?.to_owned())))
-        .collect();
-    let address = cli_path(alias, &parent);
-    error.message = format!("{address} 下找不到「{missing}」；用 ls {address} 查看名称");
-    error.details = None;
-    error
+    /// The volume table of an evidence item, its new numbers saved in the case.
+    pub async fn volume_table(&self, image_id: &ImageId) -> Result<Arc<VolumeTable>, CliError> {
+        let image = self.image(image_id).await?;
+        crate::app::workflows::evidence::volumes::table_and_save(&self.state, &image)
+            .await
+            .map_err(super::command_error)
+    }
 }
 
 /// How evidence is opened.
@@ -656,16 +666,18 @@ mod tests {
     }
 
     #[test]
-    fn printed_paths_use_the_root_id_and_names_below_it() {
+    fn printed_paths_are_the_names_and_a_logical_root_adds_no_level() {
         let location = vec![
-            ("分区0".to_owned(), "part:0".to_owned()),
-            ("Windows".to_owned(), "ntfs:part:0:42".to_owned()),
+            ("p3".to_owned(), "lvm:2:0".to_owned()),
+            ("etc".to_owned(), "ext4:lvm:2:0:12".to_owned()),
         ];
-        assert_eq!(cli_path("nas", &location), "/nas/part:0/Windows");
+        assert_eq!(cli_path("nas", &location), "/nas/p3/etc");
         assert_eq!(cli_path("nas", &[]), "/nas");
-        assert_eq!(
-            cli_path("dir", &[("root".into(), "dir:a/b".into())]),
-            "/dir/root"
-        );
+        let folder = vec![
+            ("formats".to_owned(), "folder:".to_owned()),
+            ("NTFS.md".to_owned(), "folder:4e5446532e6d64".to_owned()),
+        ];
+        assert_eq!(cli_path("docs", &folder), "/docs/NTFS.md");
+        assert_eq!(cli_path("docs", &folder[..1]), "/docs");
     }
 }

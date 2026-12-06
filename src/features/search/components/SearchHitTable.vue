@@ -44,7 +44,7 @@
                         <strong>{{ virtualItem.item.file_name }}</strong>
                       </span>
                     </td>
-                    <td class="path-cell" :title="virtualItem.item.file_path || sourceKindLabel(virtualItem.item.source_kind, tr)"><span v-if="virtualItem.item.source_kind !== 'file'" class="ui-badge sm source-badge">{{ sourceKindLabel(virtualItem.item.source_kind, tr) }}</span><span class="mono">{{ virtualItem.item.file_path || '—' }}</span></td>
+                    <td class="path-cell" :title="pathTitle(virtualItem.item)"><span v-if="virtualItem.item.source_kind !== 'file'" class="ui-badge sm source-badge">{{ sourceKindLabel(virtualItem.item.source_kind, tr) }}</span><span v-else-if="volumeOf(virtualItem.item)" class="hit-volume">{{ volumeOf(virtualItem.item) }}</span><span class="mono">{{ virtualItem.item.file_path || '—' }}</span></td>
                     <template v-if="view === 'hits'">
                       <td class="offset-cell mono">{{ formatHitOffset(virtualItem.item) }}</td>
                       <td v-if="showPatternColumn" class="pattern-cell" :title="virtualItem.item.pattern">
@@ -125,7 +125,16 @@ const props = defineProps<{
   sort: GlobalSearchHitSort;
   /** Sorting needs a finished search. */
   sortable: boolean;
+  /** How a volume key reads (分区 N): file paths are paths within their volume. */
+  volumeLabel?: (key: string) => string;
 }>();
+/** The volume a file hit lies in, as the file tree names it. */
+const volumeOf = (hit: GlobalSearchHit) => (hit.source_kind === 'file' && hit.volume_key && props.volumeLabel ? props.volumeLabel(hit.volume_key) : '');
+const pathTitle = (hit: GlobalSearchHit) => {
+  if (hit.source_kind !== 'file') return hit.file_path || sourceKindLabel(hit.source_kind, tr);
+  const volume = volumeOf(hit);
+  return volume && hit.file_path ? `${volume} ${hit.file_path}` : hit.file_path;
+};
 const emit = defineEmits<{
   select: [sequence: number]; open: [hit: GlobalSearchHit]; 'copy-link': [hit: GlobalSearchHit]; 'load-through': [index: number];
   'clear-filter': []; 'focus-query': []; sort: [key: GlobalSearchSortKey]; 'show-file': [hit: GlobalSearchHit];
@@ -294,6 +303,11 @@ const hitMenuEntries = computed<UiContextMenuEntry[]>(() => {
 .view-files .path-column { width: 28%; }
 .size-column { width: 8%; }
 .count-column { width: 7%; }
+
+.hit-volume {
+  margin-right: 6px;
+  color: var(--text-secondary);
+}
 
 .offset-cell,
 .size-cell,

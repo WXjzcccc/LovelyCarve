@@ -22,7 +22,7 @@
                   :checked="fullyChecked(group)"
                   @change="emit('toggle-group', group)"
                 />
-                <span>{{ pluginName(group.from_app) }}</span>
+                <span>{{ sourceName(group.from_app, imageId) }}</span>
               </label>
               <label
                 v-for="info in group.types"
@@ -57,8 +57,9 @@ import UiTransition from '../../../components/ui/UiTransition.vue';
 import { useDialogFocus } from '../../../composables/useDialogFocus';
 import { useEventLabels } from '../composables/useEventLabels';
 import type { TimelineTypeGroup, TimelineTypePair } from '../../../lib/ipc/timeline';
-const props = defineProps<{ dialog: { open: boolean; pairs: TimelineTypePair[] }; typeGroups: TimelineTypeGroup[] }>();
-const { pluginName } = useEventLabels();
+import type { ImageId } from '../../../lib/ipc/ids';
+const props = defineProps<{ dialog: { open: boolean; pairs: TimelineTypePair[] }; typeGroups: TimelineTypeGroup[]; imageId: ImageId }>();
+const { sourceName } = useEventLabels();
 const dialogElement = ref<HTMLElement | null>(null);
 const titleId = useId();
 useDialogFocus(() => props.dialog.open, dialogElement);

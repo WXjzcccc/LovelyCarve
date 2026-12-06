@@ -23,7 +23,7 @@ describe('volume snapshot status', () => {
     expect(status({})).toEqual({ state: 'ready', label: '快照就绪 · 1,200 条' });
     const directory = { volume_key: 'part:2', path: '/a', node_id: 'dir-a', error: 'no clusters' };
     expect(status({ unreadable: { count: 1, directories: [directory] } })).toEqual({
-      state: 'partial', label: '快照就绪 · 1,200 条，1 个目录读不出', unreadable: 'part:2 /a：no clusters',
+      state: 'partial', label: '快照就绪 · 1,200 条，1 个目录读不出', unreadable: '分区 2 /a：no clusters',
     });
   });
 });

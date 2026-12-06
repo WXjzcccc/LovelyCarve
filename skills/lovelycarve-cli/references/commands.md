@@ -2,7 +2,7 @@
 
 Generated from the CLI command tree by `just update-cli-skill`; do not edit by hand.
 
-Each entry is a command's synopsis and its description. Positional arguments come first, then options; `<…>` is required, `[…]` optional, `a|b` lists the accepted values and `…` marks a repeatable value. A group given without a subcommand runs the subcommand marked as its default. Evidence addresses start at the workspace root: `/` lists the evidence, `/<alias>` an evidence item's partitions and volumes, `/<alias>/<volume>/<path>` a file, and `/<alias>/@<node id>` any node by its ID. Run `lovelycarve-cli <command> --help` for option descriptions and defaults, and `lovelycarve-cli schema <command>` for the JSON description.
+Each entry is a command's synopsis and its description. Positional arguments come first, then options; `<…>` is required, `[…]` optional, `a|b` lists the accepted values and `…` marks a repeatable value. A group given without a subcommand runs the subcommand marked as its default. Evidence addresses start at the workspace root: `/` lists the evidence, `/<alias>` an evidence item's volumes, numbered side by side, `/<alias>/p<N>/<path>` a file on volume N (folders and archives have no volume level: `/<alias>/<path>`), and `/<alias>/@<node id>` any node by its ID. Run `lovelycarve-cli <command> --help` for option descriptions and defaults, and `lovelycarve-cli schema <command>` for the JSON description.
 
 ## Options on every command
 
@@ -79,7 +79,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
 - `evidence bad-regions [别名]`
   读取时以零填充的坏区域
 - `volumes [别名]`
-  检材中的分区与卷：文件系统、加密与索引状态
+  检材的卷 p<N>：文件系统、挂载、所在容器、加密与索引状态
 - `encryption <路径> [--plist <文件>]`
   加密卷的类型、状态与元数据
 - `unlock <路径> [--scheme <bitlocker|luks|veracrypt|filevault|apfs|ios>] [--password[=<@文件>]] [--recovery-password[=<@文件>]] [--startup-key <文件>] [--fvek[=<@文件>]] [--tweak[=<@文件>]] [--vmk[=<@文件>]] [--vmk-from <内存镜像>] [--master-key[=<@文件>]] [--pim <pim>] [--header <auto|normal|hidden|backup|system>] [--prf <sha512|sha256|blake2s|whirlpool|streebog|ripemd160|argon2id>] [--keyfile <文件>…] [--logical-volume <序号>] [--plist <文件>] [--offset <offset>] [--length <length>] [--new-image] [--as <别名>]`
@@ -229,7 +229,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
   列出分析器（目标与产出的记录类型），以及检材上的目标（整个检材、识别出的系统、探测器找到的目标）和各目标上可运行的分析器
 - `analyze status [--evidence <别名>] [--target <目标ID>] [--plugin <插件ID>] [--state <published|running|queued|failed|cancelled|notRun|unavailable>…] [--detect]`
   每个分析器在每个目标上的状态：已发布（及各记录类型的条数）、运行中、等待中、失败、已取消、未运行或不可用；不加 --detect 时只读案件文件，不占用案件
-- `analyze run <插件[/分析器,…]> [--evidence <别名>] [--target <目标ID>] [--file <路径>] [--option <键=值>…] [--options-json <json>] [--wait] [--missing]`
+- `analyze run <插件[/分析器,…]> [--evidence <别名>] [--target <目标>] [--file <路径>] [--option <键=值>…] [--options-json <json>] [--wait] [--missing]`
   为一个插件在一个目标上的全部或部分分析器建一批任务
 - `analyze try <插件包目录> <分析器> [--evidence <别名>] [--target <目标ID>]`
   在临时案件里运行插件包目录（带 plugin.json 的插件包，或带 package.toml 的声明式插件包）的一个分析器并列出记录；不建任务，不留结果

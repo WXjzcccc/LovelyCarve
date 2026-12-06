@@ -214,18 +214,45 @@ fn folded_names_need_the_directory_case_rule_and_stay_unique() {
 }
 
 #[test]
-fn root_ids_and_names_collide_into_ambiguity() {
-    let mut lookup = PathResolution::new(&[], "/part:0", LastLink::Follow)
-        .next_lookup()
-        .unwrap();
-    lookup.offer(node("part:0", "vol", NodeKind::Dir));
-    lookup.offer(node("part:2", "part:0", NodeKind::Dir));
-    let mut resolution = PathResolution::new(&[], "/part:0", LastLink::Follow);
-    resolution.next_lookup();
-    assert!(matches!(
-        resolution.enter(lookup, CaseRule::Insensitive),
-        Err(PathError::Ambiguous { folded: false, .. })
-    ));
+fn root_entries_answer_to_every_spelling_of_their_name_and_not_to_ids() {
+    let resolve = |path: &str| {
+        let mut resolution = PathResolution::new(&[], path, LastLink::Follow);
+        let mut lookup = resolution.next_lookup().unwrap();
+        for entry in [
+            node("part:0", "p0", NodeKind::Dir),
+            node("lvm:0:1", "p3", NodeKind::Dir),
+            node("diskgap:0x0:0x100000", "gap0", NodeKind::File),
+            node("host-docker:", "docker", NodeKind::Dir),
+        ] {
+            lookup.offer(entry);
+        }
+        resolution
+            .enter(lookup, CaseRule::Sensitive)
+            .map(|()| resolution.finish().location)
+    };
+    for path in ["/p3", "/P3", "/分区3", "/分区 3", "/p03"] {
+        assert_eq!(
+            resolve(path).unwrap(),
+            entries(&[("p3", "lvm:0:1")]),
+            "{path}"
+        );
+    }
+    assert_eq!(resolve("/p0").unwrap(), entries(&[("p0", "part:0")]));
+    assert_eq!(
+        resolve("/GAP0").unwrap(),
+        entries(&[("gap0", "diskgap:0x0:0x100000")])
+    );
+    assert_eq!(
+        resolve("/Docker").unwrap(),
+        entries(&[("docker", "host-docker:")])
+    );
+    for path in ["/part:0", "/lvm:0:1", "/p1", "/p3x", "/3"] {
+        assert!(
+            matches!(resolve(path), Err(PathError::NotFound { .. })),
+            "{path}"
+        );
+    }
+    assert_eq!(root_entry_name("Café"), "Café");
 }
 
 #[test]
@@ -247,14 +274,4 @@ fn folded_matches_follow_each_file_systems_case_rule() {
     // MFS compares names as the classic Mac OS does.
     assert!(matches("mfs:part:0:/Résumé", "Résumé", "RÉSUMÉ"));
     assert!(!matches("mfs:part:0:/Résumé", "Résumé", "Résumé ⟨v2⟩"));
-}
-
-#[test]
-fn locked_partition_roots_answer_to_their_unlocked_address() {
-    assert!(root_id_matches("unsupported:3", "part:3"));
-    assert!(root_id_matches("unsupported:3", "unsupported:3"));
-    assert!(root_id_matches("part:3", "part:3"));
-    assert!(!root_id_matches("unsupported:3", "part:4"));
-    assert!(!root_id_matches("part:3", "unsupported:3"));
-    assert!(!root_id_matches("unsupported:3", "3"));
 }

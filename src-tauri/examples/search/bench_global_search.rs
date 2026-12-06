@@ -62,9 +62,7 @@ use lovelycarve_lib::core::casework::case::{
 use lovelycarve_lib::core::casework::case_ledger_volumes::{
     self, IndexedVolume, VolumePublication,
 };
-use lovelycarve_lib::core::catalog::snapshot::volume_snapshot::{
-    logical_volume_partition, DEFAULT_MAX_SNAPSHOT_ENTRIES,
-};
+use lovelycarve_lib::core::catalog::snapshot::volume_snapshot::DEFAULT_MAX_SNAPSHOT_ENTRIES;
 use lovelycarve_lib::core::catalog::volume_index::{self, IndexSource};
 use lovelycarve_lib::core::filesystem::evidence_session::EvidenceSession;
 use lovelycarve_lib::core::filesystem::fs_all::FsAll;
@@ -220,28 +218,13 @@ fn open_bench_case(case_dir: &Path, image: &EvidenceSession) -> anyhow::Result<C
 }
 
 /// Snapshot and index every volume a case indexes and publish them through the
-/// case; existing indexes are reused unless `rebuild`. A logical volume is in
-/// its partition's index, so it gets none of its own.
+/// case; existing indexes are reused unless `rebuild`. Each logical volume and
+/// APFS volume has an index of its own; the partition holding them has none.
 fn ensure_index(
     image: &Arc<EvidenceSession>,
     case: &mut CaseState,
     rebuild: bool,
 ) -> anyhow::Result<()> {
-    // Earlier builds of this benchmark also indexed logical volumes on their
-    // own, so each search read their files twice.
-    let doubled: Vec<String> = case
-        .volumes()
-        .iter()
-        .filter(|record| {
-            record.image_id == BENCH_IMAGE_ID
-                && logical_volume_partition(&record.volume_key).is_some()
-        })
-        .map(|record| record.volume_key.clone())
-        .collect();
-    for volume_key in doubled {
-        println!("index:   drop {volume_key} (its partition's index holds it)");
-        case.drop_volume(BENCH_IMAGE_ID, &volume_key)?;
-    }
     let existing = case_ledger_volumes::indexed_volumes(&case.dir, BENCH_IMAGE_ID)?;
     if !existing.is_empty() && !rebuild {
         println!("index:   reuse {} volumes", existing.len());
@@ -250,13 +233,6 @@ fn ensure_index(
     let cancel = CancellationToken::new();
     let fingerprint = image.evidence_fingerprint();
     for entry in FsAll::for_image(image).entries() {
-        if let Some(partition) = logical_volume_partition(&entry.volume_key) {
-            println!(
-                "index:   {} ({:?}) is in the index of {partition}",
-                entry.volume_key, entry.kind
-            );
-            continue;
-        }
         let started = Instant::now();
         let built_at = case_ledger::now();
         let walked = match volume_index::walk_volume_index(

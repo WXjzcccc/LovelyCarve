@@ -121,6 +121,8 @@ mod indexed;
 mod load;
 pub(crate) use load::{image_load, image_nested_path};
 
+pub(crate) mod volumes;
+
 mod unload;
 pub(crate) use unload::{image_unload, remove_image_runtime};
 

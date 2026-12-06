@@ -632,5 +632,5 @@ fn assembled_btrfs_set_is_indexed_once_through_its_first_device() {
         .collect();
     assert_eq!(files, vec!["hello.txt"]);
     let error = walked(&image, "part:1").unwrap_err();
-    assert!(format!("{error:#}").contains("part:0"), "{error:#}");
+    assert!(format!("{error:#}").contains("分区 0"), "{error:#}");
 }

@@ -110,8 +110,8 @@ impl PrfArg {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EncryptionArgs {
-    /// Partition (`/<alias>/part:N`) or whole evidence item (`/<alias>`).
-    #[arg(help = "分区（/<别名>/part:N）或整份检材（/<别名>）")]
+    /// Partition (`/<alias>/pN`) or whole evidence item (`/<alias>`).
+    #[arg(help = "分区（/<别名>/pN）或整份检材（/<别名>）")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
     /// Local FileVault `EncryptedRoot.plist` (`.wipekey`) file.
@@ -123,9 +123,9 @@ pub struct EncryptionArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnlockArgs {
-    /// Partition (`/<alias>/part:N`) or whole encrypted evidence item (`/<alias>`), such as a VeraCrypt container, BitLocker To Go volume, or iOS backup.
+    /// Partition (`/<alias>/pN`) or whole encrypted evidence item (`/<alias>`), such as a VeraCrypt container, BitLocker To Go volume, or iOS backup.
     #[arg(
-        help = "分区（/<别名>/part:N），或整份加密检材（/<别名>：VeraCrypt 容器、BitLocker To Go、iOS 备份）"
+        help = "分区（/<别名>/pN），或整份加密检材（/<别名>：VeraCrypt 容器、BitLocker To Go、iOS 备份）"
     )]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
@@ -481,8 +481,7 @@ async fn vmk_from_memory(
     if scheme != EncryptionScheme::Bitlocker {
         return Err(CliError::new("usage", "--vmk-from 只用于 BitLocker"));
     }
-    let number =
-        number.ok_or_else(|| CliError::new("usage", "--vmk-from 需要分区：/<别名>/part:N"))?;
+    let number = number.ok_or_else(|| CliError::new("usage", "--vmk-from 需要分区：/<别名>/pN"))?;
     let other_secrets = [
         &args.password,
         &args.recovery_password,
@@ -518,7 +517,7 @@ async fn vmk_from_memory(
     Err(CliError::new(
         "unlockFailed",
         format!(
-            "内存镜像中找到 {} 个 VMK 候选，没有一个能解锁 /{}/part:{number}",
+            "内存镜像中找到 {} 个 VMK 候选，没有一个能解锁 /{}/p{number}",
             scan.candidates.len(),
             target.evidence.alias
         ),
@@ -572,15 +571,29 @@ async fn volume(
     .await
     .map_err(operation("encrypted_volume_unlock"))?;
     let image_id = crate::core::common::ids::ImageId::from(result.image.id.clone());
+    let mut holds = None;
     let path = if image_id == *target.image_id() {
-        // The decrypted volume, where the source evidence now shows it.
-        match (&result.volume_key, number) {
-            (Some(volume), _) if scheme == EncryptionScheme::Apfs => {
-                apfs_volume_address(exec, target, volume).await?
+        // The decrypted volume, where the source evidence now shows it: a
+        // volume of the table, which the unlock may have added volumes to.
+        let alias = &target.evidence.alias;
+        let table = exec.volume_table(&image_id).await?;
+        let key = result
+            .volume_key
+            .clone()
+            .or_else(|| number.map(|number| format!("part:{number}")));
+        match key.as_deref().and_then(|key| table.by_key(key)) {
+            Some(volume) => {
+                if volume.is_container() {
+                    holds = Some(
+                        table
+                            .held_by(volume.number)
+                            .map(|held| format!("/{alias}/{}", held.name()))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                format!("/{alias}/{}", volume.name())
             }
-            (Some(volume), _) => format!("/{}/{volume}", target.evidence.alias),
-            (None, Some(number)) => format!("/{}/part:{number}", target.evidence.alias),
-            (None, None) => format!("/{}", target.evidence.alias),
+            None => format!("/{alias}"),
         }
     } else {
         let preferred = args
@@ -591,6 +604,9 @@ async fn volume(
     };
     let mut value = serde_json::to_value(crate::cli::wire::Camel(result))?;
     value["path"] = json!(path);
+    if let Some(holds) = holds {
+        value["holds"] = json!(holds);
+    }
     Ok(value)
 }
 
@@ -632,38 +648,10 @@ fn apfs_volume_slot(target: &Target, given: Option<usize>) -> Result<Option<usiz
         }
         Some(_) => Err(CliError::new(
             "usage",
-            "APFS 解锁的地址须是容器分区或卷的根目录（ls 容器分区列出各卷）",
+            "APFS 解锁的地址须是容器分区或卷的根目录（volumes 列出容器与其中的卷）",
         )),
         None => Ok(given),
     }
-}
-
-/// The address of an unlocked APFS volume: its entry in the container, as
-/// `ls` of the container lists it.
-async fn apfs_volume_address(
-    exec: &Exec,
-    target: &Target,
-    volume: &str,
-) -> Result<String, CliError> {
-    if target.node_id() == volume {
-        return Ok(target.address());
-    }
-    let container = target
-        .location
-        .first()
-        .cloned()
-        .ok_or_else(|| crate::cli::internal_error("APFS 解锁结果没有容器分区"))?;
-    let mut location = vec![container, (String::new(), volume.to_owned())];
-    let image_id = target.image_id();
-    let mut page = |parent: String, cursor, limit| exec.page(image_id, parent, cursor, limit);
-    let entry = crate::cli::browsing::node(&location, &mut page)
-        .await?
-        .ok_or_else(|| crate::cli::internal_error("APFS 容器中没有解锁的卷"))?;
-    location[1].0 = entry.name;
-    Ok(crate::cli::workspace::cli_path(
-        &target.evidence.alias,
-        &location,
-    ))
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ vi.mock('../../../lib/ipc/search', () => ({
   globalSearchCheck: ipc.check, globalSearchProbe: ipc.probe, searchPresetList: ipc.presets, searchPresetSave: vi.fn(), searchPresetDelete: vi.fn(),
   searchPresetImport: vi.fn(), searchPresetExport: vi.fn(), searchWordListRead: vi.fn(),
 }));
-vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildren: vi.fn(async () => []), fsSourceLocate: vi.fn() }));
+vi.mock('../../../lib/ipc/fs/query', () => ({ fsVolumes: vi.fn(async () => []), fsSourceLocate: vi.fn() }));
 
 const searched = vi.fn<(options: GlobalSearchOptions) => void>();
 const stopped = vi.fn();

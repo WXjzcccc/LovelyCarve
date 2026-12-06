@@ -120,7 +120,7 @@ pub fn root_node(image: &Arc<EvidenceSession>) -> Option<FsNode> {
     }
     Some(FsNode {
         id: GROUP_ID.to_string(),
-        name: "Docker 容器".to_string(),
+        name: "docker".to_string(),
         parent_id: None,
         kind: NodeKind::Dir,
         size: catalog.containers.len() as u64,

@@ -12,8 +12,10 @@ fn lvm_btrfs_is_a_directory_and_reads_by_its_discovered_nodes() {
     file.write_all(&test_support::fragmented(&btrfs::image()))
         .unwrap();
     let image = Arc::new(EvidenceSession::open(file.path()).unwrap());
-    let nodes = children_for_image(&image, "part:0").unwrap();
-    let volume = nodes.iter().find(|node| node.name == "root").unwrap();
+    // The logical volume is a volume of its own, beside the partition.
+    let nodes = children_for_image(&image, "").unwrap();
+    let volume = nodes.iter().find(|node| node.id == "lvm:0:0").unwrap();
+    assert_eq!(volume.name, "p1");
     assert_eq!(volume.kind, NodeKind::Dir);
     let children = children_for_image(&image, &volume.id).unwrap();
     let entry = children
@@ -94,16 +96,31 @@ fn lvm_shrunk_pv_with_a_stale_label_size_lists_and_reads_its_volumes() {
     file.write_all(&bytes).unwrap();
     let image = Arc::new(EvidenceSession::open(file.path()).unwrap());
     assert_eq!(image.partitions[0].kind, PartitionKind::Lvm);
-    let nodes = children_for_image(&image, "part:0").unwrap();
+    let listed = |parent: &str| {
+        children_for_image(&image, parent)
+            .unwrap()
+            .into_iter()
+            .map(|node| (node.id, node.name, node.size))
+            .collect::<Vec<_>>()
+    };
+    let entry = |id: &str, name: &str, size: u64| (id.to_owned(), name.to_owned(), size);
+    // The partition keeps the volume group's free extents; its logical
+    // volume is listed beside it.
     assert_eq!(
-        nodes
-            .iter()
-            .map(|node| (node.id.as_str(), node.name.as_str(), node.size))
+        listed("part:0"),
+        [
+            entry("unalloc:lvm:0:0x12000:0xa000", "未使用空间1", 0xa000),
+            entry("unalloc:lvm:0:0x1e000:0x2000", "未使用空间2", 0x2000),
+        ]
+    );
+    assert_eq!(
+        listed("")
+            .into_iter()
+            .filter(|(id, ..)| !id.starts_with("diskgap:"))
             .collect::<Vec<_>>(),
         [
-            ("lvm:0:0", "root", 16384),
-            ("unalloc:lvm:0:0x12000:0xa000", "未使用空间1", 0xa000),
-            ("unalloc:lvm:0:0x1e000:0x2000", "未使用空间2", 0x2000),
+            entry("part:0", "p0", image.len()),
+            entry("lvm:0:0", "p1", 16384),
         ]
     );
     let mut session = FsSession::new(&image);

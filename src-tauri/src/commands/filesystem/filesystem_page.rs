@@ -75,6 +75,33 @@ pub(crate) fn fs_node_page_from_sorted_nodes(
     })
 }
 
+/// A page of `nodes` in the order they are listed; the cursor is the
+/// position the next page starts at. For short listings whose order means
+/// something, such as the evidence root's volumes by number.
+pub(crate) fn fs_node_page_in_listed_order(
+    nodes: Vec<FsNode>,
+    cursor: Option<&str>,
+    page_size: Option<usize>,
+) -> Result<FsNodePage, AppError> {
+    let page_size = normalize_fs_node_page_size(page_size);
+    let start = match cursor {
+        Some(cursor) => cursor
+            .strip_prefix('#')
+            .and_then(|position| position.parse::<usize>().ok())
+            .ok_or_else(|| AppError::invalid_input("invalid FsNode page cursor"))?,
+        None => 0,
+    };
+    let total = nodes.len();
+    let start = start.min(total);
+    let end = start.saturating_add(page_size).min(total);
+    Ok(FsNodePage {
+        items: nodes[start..end].to_vec(),
+        next_cursor: (end < total).then(|| format!("#{end}")),
+        total: Some(total),
+        truncated: false,
+    })
+}
+
 fn sort_fs_nodes_for_cursor(nodes: &mut [FsNode]) {
     nodes.sort_by(|left, right| {
         left.name

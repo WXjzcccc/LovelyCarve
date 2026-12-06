@@ -1,5 +1,7 @@
 import { sourceText, type Translator } from '../../../i18n/translate';
+import type { FsVolume } from '../../../lib/ipc/fs/types';
 import type { TimelineRow } from '../../../lib/ipc/timeline';
+import { volumeKeyLabel } from '../../../lib/models/volumeNames';
 import { dataTypeLabel } from './timelineView';
 
 /** Events plugins wrote. Their flag is the role of a time, their source the plugin. */
@@ -59,12 +61,14 @@ export function eventLabel(row: Pick<TimelineRow, 'data_type' | 'tl_flag'>, tr: 
   return row.data_type === PLUGIN_EVENT ? roleLabel(row.tl_flag, tr) : row.tl_flag;
 }
 
-/** Where the event is from: the plugin's name, or the volume. */
+/** Where the event is from: the plugin's name, or the volume (分区 N, by the evidence's volume table
+ *  when it is at hand). */
 export function sourceLabel(
   row: Pick<TimelineRow, 'data_type' | 'from_app'>,
   pluginName: (id: string) => string,
   tr: Translator = sourceText,
+  volumes?: readonly FsVolume[],
 ): string {
   if (row.data_type === PLUGIN_EVENT) return pluginName(row.from_app);
-  return row.from_app || tr('文件系统');
+  return row.from_app ? volumeKeyLabel(row.from_app, volumes, tr) : tr('文件系统');
 }

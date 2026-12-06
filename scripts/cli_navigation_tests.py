@@ -1,5 +1,6 @@
-"""Addresses through the actual CLI: root IDs and names, node IDs, NTFS case
-fallback, links, text pages, exports and paths Git Bash rewrote."""
+"""Addresses through the actual CLI: volume names, node IDs, NTFS case
+fallback, folders without a volume level, links, text pages, exports and paths
+Git Bash rewrote."""
 import io
 import json
 import os
@@ -14,22 +15,23 @@ def test_navigation(cli, root):
     scope = ("--image", fixture)
     volumes = cli.json(*scope, "ls", "/ntfs_sample")
     volume = next(item for item in volumes["items"] if item["id"] == "part:0")
-    assert volume["path"] == "/ntfs_sample/part:0", volume
-    named = "/ntfs_sample/" + volume["name"]
+    assert (volume["name"], volume["path"]) == ("p0", "/ntfs_sample/p0"), volume
     children = cli.json(*scope, "ls", volume["path"])
     file = next(item for item in children["items"] if item["name"] == "file1.txt")
     assert file["path"] == volume["path"] + "/file1.txt", file
-    # One file, three spellings: its node ID, the volume's name with another
-    # letter case below it, and the volume's ID.
-    for address in [node("ntfs_sample", file["id"]), named + "/FILE1.TXT", volume["path"] + "/FILE1.TXT"]:
+    # One file, three spellings: its node ID, its path with another letter
+    # case, and the volume segment written another way.
+    for address in [node("ntfs_sample", file["id"]), volume["path"] + "/FILE1.TXT", "/ntfs_sample/分区0/file1.txt"]:
         found = cli.json(*scope, "stat", address)
         assert found["id"] == file["id"] and found["path"] == file["path"], (address, found)
     tree = cli.json(*scope, "tree", volume["path"], "--name", "file1")
     assert tree["items"][0]["path"] == file["path"], tree
-    assert cli.json(*scope, "tree", named, "--name", "file1")["items"] == tree["items"]
+    assert cli.json(*scope, "tree", "/ntfs_sample/P0", "--name", "file1")["items"] == tree["items"]
     assert cli.json(*scope, "tree", "/ntfs_sample", "--depth", "2", "--name", "file1")["items"][0]["path"] == file["path"]
     assert cli.run(*scope, "cat", file["path"], binary=True).stdout == cli.run(*scope, "cat", node("ntfs_sample", file["id"]), binary=True).stdout
-    assert cli.json(*scope, "ls", named) == children
+    # The volume's old ID is refused with the address it meant.
+    _, rows = cli.batch([request("old", "ls", "/ntfs_sample/part:0")], *scope, expected=1)
+    assert rows[0]["error"]["details"]["suggested"] == ["/ntfs_sample/p0"], rows
     shell = cli.run(*scope, "shell", stdin=f"cd {volume['path']}\nstat FILE1.TXT\ncd ..\npwd\nexit\n")
     assert "file1.txt" in shell.stdout and shell.stdout.rstrip().endswith("/ntfs_sample"), shell.stdout
     assert says(cli.run(*scope, "shell", stdin=f"cd {file['path']}\n", expected=1).stderr, "不是目录")
@@ -38,25 +40,25 @@ def test_navigation(cli, root):
     _, rows = cli.batch([request("relative", "stat", "FILE1.TXT")], *scope, expected=1)
     assert rows[0]["error"]["code"] == "usage", rows
 
-    # Names with spaces, CJK and punctuation stay exact in addresses.
+    # Names with spaces, CJK and punctuation stay exact in addresses; a folder
+    # has no volume level, its files are right below the alias.
     source = root / "数据卷 (Archive) · 备份"
     source.mkdir()
     filename = "真实 文件 (A) · B.txt"
     (source / filename).write_text("original evidence bytes", encoding="utf-8")
     folder_scope = ("--image", source)
     evidence = cli.json(*folder_scope, "ls", "/")["items"][0]
-    folder_root = cli.json(*folder_scope, "ls", evidence["path"])["items"][0]
-    assert folder_root["name"] == "数据卷_Archive_备份" and folder_root["id"] == "folder:", folder_root
-    path = folder_root["path"] + "/" + filename
+    entry, = cli.json(*folder_scope, "ls", evidence["path"])["items"]
+    path = evidence["path"] + "/" + filename
+    assert (entry["name"], entry["path"], entry["parentId"]) == (filename, path, "folder:"), entry
     found = cli.json(*folder_scope, "stat", path)
-    assert found["name"] == filename and found["path"] == path, found
-    assert cli.json(*folder_scope, "stat", evidence["path"] + "/" + folder_root["name"] + "/" + filename)["id"] == found["id"]
+    assert found["name"] == filename and found["path"] == path and found["id"] == entry["id"], found
     assert cli.run(*folder_scope, "cat", path).stdout == "original evidence bytes"
     assert (source / filename).is_file()
     test_logical_source_lookup(cli, root)
     test_links_spellings_and_text_pages(cli, root)
-    print("CLI navigation tests passed: root IDs and names, node IDs, NTFS case fallback, shell directories, "
-          "logical source lookup, links, text pages, exports and MSYS paths")
+    print("CLI navigation tests passed: volume names and spellings, node IDs, NTFS case fallback, shell directories, "
+          "folders without a volume level, logical source lookup, links, text pages, exports and MSYS paths")
 
 
 def test_logical_source_lookup(cli, root):
@@ -126,9 +128,11 @@ def test_links_spellings_and_text_pages(cli, root):
             entry.linkname = target
             output.addfile(entry)
     scope = ("--image", archive)
-    top = cli.json(*scope, "ls", "/links")["items"][0]
-    prefix = top["path"]
-    assert prefix == "/links/tar:", top
+    # An archive has no volume level: its entries are right below the alias.
+    prefix = "/links"
+    top = cli.json(*scope, "ls", prefix)["items"]
+    assert {item["name"] for item in top} == {"bin", "etc", "usr", "var"}, top
+    assert all(item["path"] == f"{prefix}/{item['name']}" for item in top), top
     for path in ["/etc/os-release", "/etc/absolute", "/etc/escape", "/usr/lib/os-release"]:
         assert cli.run(*scope, "cat", prefix + path, binary=True).stdout == release, path
     assert cli.run(*scope, "cat", prefix + "/bin/tool", binary=True).stdout == tool
@@ -179,7 +183,12 @@ def test_links_spellings_and_text_pages(cli, root):
         (msys / "usr" / "bin" / "msys-2.0.dll").write_bytes(b"")
         plain = str(msys).replace("\\", "/") + "/links"
         assert cli.json(*scope, "ls", plain) == cli.json(*scope, "ls", "/links")
+        plain_file = str(msys).replace("\\", "/") + "/links/etc/os-release"
+        assert cli.run(*scope, "cat", plain_file, binary=True).stdout == release
+        # `/links/tar:/etc/os-release` arrives as a path list and is turned back
+        # into the root entry's ID, which is no level of an address.
         listed = f"{msys}\\links\\tar;{msys}\\etc\\os-release"
-        assert cli.run(*scope, "cat", listed, binary=True).stdout == release
-        elsewhere = str(root).replace("\\", "/") + "/links/tar:/etc/os-release"
+        _, rows = cli.batch([request("listed", "cat", listed)], *scope, expected=1)
+        assert rows[0]["error"]["details"]["suggested"] == ["/links/etc/os-release"], rows
+        elsewhere = str(root).replace("\\", "/") + "/links/etc/os-release"
         assert says(cli.run(*scope, "cat", elsewhere, expected=1).stderr, "MSYS2_ARG_CONV_EXCL")

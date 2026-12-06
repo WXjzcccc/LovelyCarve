@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 import zipfile
 import zlib
 
+from cli_address_tests import test_addresses
 from cli_backend_tests import test_backend
 from cli_container_tests import test_containers, test_encryption
 from cli_format_tests import (
@@ -157,14 +158,14 @@ def test_discovery(cli, root):
     for removed in (["files", "list"], ["images", "open", "x"], ["sessions", "list"], ["image_load"]):
         assert says(cli.run(*removed, expected=1).stderr, "未知命令"), removed
     # A relative path outside the shell says how to write an address.
-    assert says(cli.run("ls", "ev/part:0", expected=1).stderr, "检材内路径须以 / 开头")
+    assert says(cli.run("ls", "ev/p0", expected=1).stderr, "检材内路径须以 / 开头")
     # --dry-run shows the parsed request without touching evidence or reading secrets.
     missing = root / "missing.E01"
     (root / "password.txt").write_text("hunter2", encoding="utf-8")
     preview = cli.json("--dry-run", "evidence", "add", missing, "--qcow-password", "@" + str(root / "password.txt"))
     assert preview["command"] == "evidence add" and preview["executed"] is False, preview
     assert "hunter2" not in json.dumps(preview) and not missing.exists()
-    preview = cli.json("--dry-run", "hash", "/x/part:0/a", "--algo", "md5,sha256")
+    preview = cli.json("--dry-run", "hash", "/x/p0/a", "--algo", "md5,sha256")
     assert preview["request"]["hash"]["algo"] == ["md5", "sha256"], preview
     # Secrets never come from argv.
     assert says(cli.run("evidence", "add", missing, "--qcow-password", "hunter2", expected=1).stderr, "@文件")
@@ -187,7 +188,7 @@ def test_batches(cli, root):
     evidence = root / "evidence"
     evidence.mkdir()
     (evidence / "hello.txt").write_bytes(CONTENT)
-    hello = "/ev/folder:/hello.txt"
+    hello = "/ev/hello.txt"
     requests = [
         request("open", "evidence", "add", evidence, "--as", "ev"),
         request("read", "cat", hello, "--length", "8"),
@@ -240,7 +241,7 @@ def test_batches(cli, root):
     responses = queue.Queue()
     reader = threading.Thread(target=lambda: responses.put(process.stdout.readline()), daemon=True)
     try:
-        process.stdin.write(json.dumps(request("live", "cat", "/evidence/folder:/hello.txt", "--length", "8")) + "\n")
+        process.stdin.write(json.dumps(request("live", "cat", "/evidence/hello.txt", "--length", "8")) + "\n")
         process.stdin.flush()
         reader.start()
         live = json.loads(responses.get(timeout=60))
@@ -341,7 +342,7 @@ def test_browsing(cli, root):
     (evidence / "wide.bin").write_bytes(("\0" + unicode_text + "\0").encode("utf-16le"))
     (evidence / "latin1.bin").write_bytes(b"caf\xe9")
     alias = "evidence-with-spaces"
-    folder = f"/{alias}/folder:"
+    folder = f"/{alias}"
     hello = folder + "/hello.txt"
     rows = cli.results([
         request("open", "evidence", "add", evidence),
@@ -403,7 +404,7 @@ def test_browsing(cli, root):
     # and stops at the first failure.
     exported = root / "export.txt"
     script = f'''evidence add "{evidence}" --as ev
-cd /ev/folder:
+cd /ev
 pwd
 ls
 cat hello.txt --length 5
@@ -411,7 +412,7 @@ hash hello.txt --algo sha256
 export hello.txt -o "{exported}"
 '''
     outputs = documents(cli.run("--json", "shell", stdin=script).stdout)
-    assert outputs[0]["items"][0]["alias"] == "ev" and outputs[1] == "/ev/folder:", outputs
+    assert outputs[0]["items"][0]["alias"] == "ev" and outputs[1] == "/ev", outputs
     assert "hello.txt" in [item["name"] for item in outputs[2]["items"]], outputs
     assert outputs[3] == {"encoding": "hex", "data": b"hello".hex()}, outputs
     assert outputs[4]["items"][0]["sha256"] == hashlib.sha256(CONTENT).hexdigest(), outputs
@@ -437,7 +438,7 @@ export hello.txt -o "{exported}"
     rows = cli.results([
         request("open", "evidence", "add", floppy, "--as", "floppy"),
         request("show", "evidence", "show", "floppy"),
-        request("volume", "stat", "/floppy/part:0"),
+        request("volume", "stat", "/floppy/p0"),
     ])
     show = rows["show"]
     assert (show["sectorSize"], show["partitionCount"], show["tableScheme"]) == (512, 1, "volume"), show
@@ -453,7 +454,7 @@ export hello.txt -o "{exported}"
     image = ("--image", floppy)
     shown = cli.run(*image, "evidence", "show").stdout
     assert "逻辑扇区大小  512 字节" in shown and "分区数        1" in shown, shown
-    volume = cli.run(*image, "stat", "/floppy/part:0").stdout
+    volume = cli.run(*image, "stat", "/floppy/p0").stdout
     assert "FAT 表数量" in volume and "根目录起始扇区（卷内）  19" in volume, volume
     print("CLI browsing tests passed: pages, cursors, tree, stat, ranges, strings, identify, text, shell scripts, "
           "preview cleanup, sector size, partition entries and boot sectors")
@@ -479,26 +480,26 @@ def test_analysis(cli, root):
     sql = "SELECT chat_id, COUNT(*) FROM messages WHERE id > ?1 GROUP BY chat_id ORDER BY chat_id"
     rows = cli.results([
         request("open", "evidence", "add", sqlite_evidence, "--as", "db"),
-        request("first", "sqlite", "query", "/db/folder:/chat.db", sql, "--param", "0", "--limit", "1"),
+        request("first", "sqlite", "query", "/db/chat.db", sql, "--param", "0", "--limit", "1"),
         request("next", "sqlite", "query", node("db", path_id("folder:", "chat.db")), sql, "--param", "0",
                 "--limit", "1", "--offset", "1"),
-        request("tables", "sqlite", "tables", "/db/folder:/chat.db"),
-        request("rows", "sqlite", "rows", "/db/folder:/chat.db", "messages", "--limit", "2"),
+        request("tables", "sqlite", "tables", "/db/chat.db"),
+        request("rows", "sqlite", "rows", "/db/chat.db", "messages", "--limit", "2"),
     ])
     for key, values, next_offset in [("first", ("3", "2"), 1), ("next", ("5", "1"), None)]:
         page = rows[key]
         assert page["rows"] == [[{"kind": "integer", "value": value} for value in values]], page
         assert page["sidecars"] == ["chat.db-wal"] and page["nextOffset"] == next_offset, page
-        assert page["path"] == "/db/folder:/chat.db", page
+        assert page["path"] == "/db/chat.db", page
     assert "messages" in json.dumps(rows["tables"]), rows["tables"]
     assert len(rows["rows"]["rows"]) == 2, rows["rows"]
     # Writes are refused before they reach the database.
     _, refused = cli.batch([request("open", "evidence", "add", sqlite_evidence, "--as", "db"),
-                            request("write", "sqlite", "query", "/db/folder:/chat.db", "DELETE FROM messages")], expected=1)
+                            request("write", "sqlite", "query", "/db/chat.db", "DELETE FROM messages")], expected=1)
     assert "error" in refused[1], refused
     iso = root / "sqlite.iso"
     iso.write_bytes(iso_fixture((root / "chat.db").read_bytes())[0])
-    counted = cli.json("--image", iso, "sqlite", "query", "/sqlite/part:0/PAYLOAD.BIN", "SELECT COUNT(*) FROM messages")
+    counted = cli.json("--image", iso, "sqlite", "query", "/sqlite/p0/PAYLOAD.BIN", "SELECT COUNT(*) FROM messages")
     assert counted["rows"] == [[{"kind": "integer", "value": "3"}]], counted
 
     # KeePass: a renamed database is recognized by its signature, its header
@@ -511,7 +512,7 @@ def test_analysis(cli, root):
     keyfile.write_bytes((fixtures / "test3.key").read_bytes())
     password = root / "kdbx-password.txt"
     password.write_text("password", encoding="utf-8")
-    address = "/vault/folder:/renamed.bin"
+    address = "/vault/renamed.bin"
     header = cli.json("--image", vault, "inspect", address)
     assert (header["format"], header["version"], header["cipher"], header["kdf"]["rounds"]) == ("kdbx", "3.1", "AES-256", 100), header
     opened = cli.json("--image", vault, "inspect", address, "--password", f"@{password}", "--keyfile", keyfile)
@@ -530,7 +531,7 @@ def test_analysis(cli, root):
     (windows / "operational.bin").write_bytes(evtx.read_bytes())
     (windows / "NTUSER.DAT").write_bytes(registry_hive())
     (windows / "settings").write_bytes(plistlib.dumps({"Name": "Alice", "Launches": 3}, fmt=plistlib.FMT_BINARY))
-    log = cli.json("--image", windows, "inspect", "/windows/folder:/operational.bin")
+    log = cli.json("--image", windows, "inspect", "/windows/operational.bin")
     assert (log["format"], log["records"], log["channels"]) == ("evtx", 137, ["MtaTest-Provider/Operational"]), log
     evtx_node = {"imageId": "windows", "nodeId": path_id("folder:", "operational.bin")}
     page = cli.json("--image", windows, "rpc", "fs_evtx_records", "--body",
@@ -542,7 +543,7 @@ def test_analysis(cli, root):
     refused = cli.run("--json", "--image", windows, "rpc", "fs_evtx_records", "--body",
                       json.dumps({**evtx_node, "query": {"eventIds": "1-"}, "offset": 0, "limit": 10}), expected=1)
     assert json.loads(refused.stderr)["error"]["code"] == "invalidInput", refused.stderr
-    hive = cli.json("--image", windows, "inspect", "/windows/folder:/NTUSER.DAT")
+    hive = cli.json("--image", windows, "inspect", "/windows/NTUSER.DAT")
     assert (hive["format"], hive["rootName"], hive["checksumOk"], hive["dirty"]) == ("registry", "ROOT", True, False), hive
     assert [key["name"] for key in hive["root"]["subkeys"]] == ["Software"], hive["root"]
     assert [(key["name"], key["location"]) for key in hive["deletedKeys"]] == [("Evil", "Software")], hive["deletedKeys"]
@@ -550,7 +551,7 @@ def test_analysis(cli, root):
         "imageId": "windows", "nodeId": path_id("folder:", "NTUSER.DAT"), "address": {"kind": "key", "path": "Software"}}))
     assert [(value["name"], value["typeName"], value["data"]) for value in software["values"]] == [
         ("Path", "REG_SZ", "C:\\Tools\\nc.exe")], software
-    plist = cli.json("--image", windows, "inspect", "/windows/folder:/settings")
+    plist = cli.json("--image", windows, "inspect", "/windows/settings")
     assert (plist["format"], plist["encoding"]) == ("plist", "binary"), plist
     assert {child["key"]: child["value"] for child in plist["root"]["children"]} == {"Name": "Alice", "Launches": "3"}, plist
 
@@ -609,7 +610,8 @@ def test_analysis(cli, root):
         assert record["values"] == {"group_name": "群组", "content": "结尾", "contact_account_type": "1030036",
                                     "account_id": "owner", "delete_status": "1"}, record
         origin = record["sources"][0]
-        assert origin["address"] == f"/{alias}/{origin['root']}/{origin['path']}", origin
+        # A folder or an archive has no volume level: its files are right below the alias.
+        assert origin["address"] == f"/{alias}/{origin['path']}", origin
         if package == bcp_zip:
             assert {key: value for key, value in origin.items() if key != "address"} == {
                 "root": "root", "path": "two.bcp", "offset": 0, "length": len(last_record.encode())}, origin
@@ -739,7 +741,7 @@ def test_cases(cli, root):
     created = cli.json("case", "new", case, "--name", "CLI smoke test")
     assert created["name"] == "CLI smoke test", created
     scope = ("-C", case)
-    hello = "/ev/folder:/hello.txt"
+    hello = "/ev/hello.txt"
     rows = cli.results([
         request("image", "evidence", "add", evidence, "--as", "ev", "--wait"),
         request("search", "grep", "password", "/ev"),
@@ -758,7 +760,7 @@ def test_cases(cli, root):
     assert (exported["address"], exported["count"], exported["truncated"]) == ("/ev", len(lines), False), exported
     assert exported["bytes"] == index_rows.stat().st_size, exported
     listed = {line["path"]: line for line in lines}
-    assert set(listed) == {"/ev/folder:", hello, "/ev/folder:/nested", "/ev/folder:/nested/report.txt"}, lines
+    assert set(listed) == {"/ev", hello, "/ev/nested", "/ev/nested/report.txt"}, lines
     assert (listed[hello]["kind"], listed[hello]["size"], listed[hello]["listedUnder"]) == ("file", len(CONTENT), "folder:"), listed[hello]
     refused = cli.run("--json", *scope, "index", "export", "/ev", "-o", index_rows, expected=1)
     assert json.loads(refused.stderr)["error"]["code"] == "alreadyExists", refused.stderr
@@ -768,20 +770,20 @@ def test_cases(cli, root):
     rows = cli.results([
         request("wait", "tasks", "wait"),
         request("case-sensitive", "grep", "Password", hello, "--encoding", "UTF-8"),
-        request("scoped", "grep", "password", "/ev/folder:/nested", "-i", "--encoding", "UTF-8", "--limit", "1"),
+        request("scoped", "grep", "password", "/ev/nested", "-i", "--encoding", "UTF-8", "--limit", "1"),
         request("regex", "grep", "pass(word)?", hello, "-E", "--encoding", "UTF-8"),
         request("hits", "search", "hits", {"$ref": "scoped#/items/0/searchId"}, "--limit", "10"),
-        request("find", "find", "*.TXT", "--under", "/ev/folder:/nested"),
+        request("find", "find", "*.TXT", "--under", "/ev/nested"),
         request("saved", "search", "ls"),
     ], *scope)
     assert rows["case-sensitive"]["total"] == 0, rows["case-sensitive"]
     scoped = rows["scoped"]
     assert scoped["searches"][0]["status"] == "success", scoped
     assert scoped["total"] == 2 and len(scoped["items"]) == 1 and scoped["truncated"], scoped
-    assert scoped["items"][0]["path"] == "/ev/folder:/nested/report.txt", scoped
+    assert scoped["items"][0]["path"] == "/ev/nested/report.txt", scoped
     assert rows["regex"]["total"] >= 1, rows["regex"]
     assert rows["hits"]["total"] == 2 and len(rows["hits"]["items"]) == 2, rows["hits"]
-    assert [item["path"] for item in rows["find"]["items"]] == ["/ev/folder:/nested/report.txt"], rows["find"]
+    assert [item["path"] for item in rows["find"]["items"]] == ["/ev/nested/report.txt"], rows["find"]
     assert len(rows["saved"]["items"]) >= 4, rows["saved"]
     # Hash deduplication: search hash gives the hit file an MD5, after which the
     # file's two hits are one group; a second pass has nothing left to read.
@@ -806,7 +808,7 @@ def test_cases(cli, root):
         request("kept", "search", "hits", {"$ref": "named#/searches/0/searchId"}, "--pattern", "password"),
         request("none", "search", "hits", {"$ref": "named#/searches/0/searchId"}, "--pattern", "secret"),
     ], *scope)
-    report = "/ev/folder:/nested/report.txt"
+    report = "/ev/nested/report.txt"
     for name, total, paths in [("named", 2, {report}), ("small", 2, {report}), ("large", 1, {hello})]:
         assert rows[name]["total"] == total and {item["path"] for item in rows[name]["items"]} == paths, rows[name]
     assert rows["kept"]["total"] == 2 and rows["none"]["total"] == 0, (rows["kept"], rows["none"])
@@ -860,22 +862,22 @@ def test_cases(cli, root):
     evidence.rename(moved)
     try:
         rows = cli.results([
-            request("list", "ls", "/ev/folder:/nested"),
-            request("tree", "tree", "/ev/folder:", "--depth", "128", "--name", "REPORT"),
-            request("stat", "stat", "/ev/folder:/nested/report.txt"),
+            request("list", "ls", "/ev/nested"),
+            request("tree", "tree", "/ev", "--depth", "128", "--name", "REPORT"),
+            request("stat", "stat", "/ev/nested/report.txt"),
             request("evidence", "evidence", "ls"),
         ], *scope)
         listed = rows["evidence"]["items"][0]
         assert listed["loaded"] and listed["indexOnly"], listed
         assert [item["name"] for item in rows["list"]["items"]] == ["report.txt"]
-        assert [item["path"] for item in rows["tree"]["items"]] == ["/ev/folder:/nested/report.txt"], rows["tree"]
+        assert [item["path"] for item in rows["tree"]["items"]] == ["/ev/nested/report.txt"], rows["tree"]
         assert rows["stat"]["indexOnly"] and rows["stat"]["name"] == "report.txt"
         _, failed = cli.batch([request("bytes", "cat", hello), request("strings", "strings", hello),
                                request("identify", "identify", hello), request("grep", "grep", "password", "/ev")],
                               *scope, expected=1)
         assert all("error" in row for row in failed), failed
-        shell = cli.run(*scope, "shell", stdin="cd /ev/folder:/nested\npwd\nls\n")
-        assert shell.stdout.splitlines()[0] == "/ev/folder:/nested" and "report.txt" in shell.stdout, shell.stdout
+        shell = cli.run(*scope, "shell", stdin="cd /ev/nested\npwd\nls\n")
+        assert shell.stdout.splitlines()[0] == "/ev/nested" and "report.txt" in shell.stdout, shell.stdout
     finally:
         moved.rename(evidence)
     status = cli.json(*scope, "case")
@@ -898,9 +900,9 @@ def test_process(cli, root):
         (evidence / "blank.png").write_bytes(blank)
         requests = [request("open", "evidence", "add", evidence, "--as", "ev")]
         if system["qrcode"]:
-            requests.append(request("qr", "qr", "/ev/folder:/blank.png", "--expect", "1"))
+            requests.append(request("qr", "qr", "/ev/blank.png", "--expect", "1"))
         if system["ocr"]:
-            requests.append(request("ocr", "ocr", "/ev/folder:/blank.png"))
+            requests.append(request("ocr", "ocr", "/ev/blank.png"))
         cli.results(requests)
     if os.name != "nt":
         print("CLI process tests passed: optional image recognition")
@@ -947,7 +949,7 @@ def test_process(cli, root):
     evidence = root / "filtered"
     evidence.mkdir()
     (evidence / "a.txt").write_bytes(b"a")
-    process = subprocess.Popen([str(cli.executable), "--events", "--image", str(evidence), "ls", "/filtered/folder:",
+    process = subprocess.Popen([str(cli.executable), "--events", "--image", str(evidence), "ls", "/filtered",
                                 "--jq", "last(repeat(.))"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                encoding="utf-8", creationflags=subprocess.CREATE_NEW_PROCESS_GROUP, cwd=root,
                                env=cli.environment)
@@ -997,6 +999,7 @@ SECTIONS = {
     "cases": test_cases,
     "backend": test_backend,
     "navigation": test_navigation,
+    "addresses": test_addresses,
     "output": test_output,
     "observability": test_observability,
     "timezones": test_timezones,

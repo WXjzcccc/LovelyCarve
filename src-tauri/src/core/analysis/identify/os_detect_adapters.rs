@@ -22,6 +22,7 @@ use crate::core::common::error::Failure;
 use crate::core::evidence::image::{Partition, PartitionKind};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{self, FsNode, NodeKind};
+use crate::core::filesystem::volume_table::{apfs_volumes_of, volume_label, volume_table};
 use crate::core::filesystem::volumes::lvm::LvmVolume;
 
 /// Per-file read ceiling for fingerprint probes. Most fingerprints are
@@ -148,25 +149,16 @@ pub fn detect_image(image: &Arc<EvidenceSession>) -> anyhow::Result<Vec<OsDetect
         match partition.kind {
             PartitionKind::ApfsContainer => {
                 let root_id = format!("part:{}", partition.id);
-                let mut container = unsupported_partition_entry(partition);
-                match apfs_roots(image, &root_id) {
-                    Ok(nodes) => {
-                        let count = out.len();
-                        for node in nodes {
-                            let volume = OsDetectionPartition {
-                                partition_label: node.name,
-                                ..unsupported_partition_entry(partition)
-                            };
-                            out.push(detect_root(image, node.id, volume));
-                        }
-                        if out.len() == count {
-                            out.push(container);
-                        }
-                    }
-                    Err(error) => {
-                        container.error = Some(error.to_string());
-                        out.push(container);
-                    }
+                let volumes = apfs_volumes_of(image, &root_id);
+                if volumes.is_empty() {
+                    out.push(unsupported_partition_entry(partition));
+                }
+                for volume in volumes {
+                    let entry = OsDetectionPartition {
+                        partition_label: volume.label(),
+                        ..unsupported_partition_entry(partition)
+                    };
+                    out.push(detect_root(image, volume.node.id, entry));
                 }
             }
             PartitionKind::Lvm => {
@@ -218,28 +210,6 @@ pub fn detect_image(image: &Arc<EvidenceSession>) -> anyhow::Result<Vec<OsDetect
     Ok(out)
 }
 
-pub(super) fn apfs_roots(
-    image: &Arc<EvidenceSession>,
-    root_id: &str,
-) -> anyhow::Result<Vec<FsNode>> {
-    let mut nodes = fs_tree::children_for_image(image, root_id)?;
-    use crate::core::filesystem::volumes::apfs::{parse_apfs_id, ApfsSource};
-    nodes.retain(|node| {
-        node.kind == NodeKind::Dir
-            && matches!(
-                parse_apfs_id(&node.id),
-                Some((
-                    ApfsSource::Partition {
-                        snapshot_xid: None,
-                        ..
-                    },
-                    _
-                ))
-            )
-    });
-    Ok(nodes)
-}
-
 fn detect_partition(image: &Arc<EvidenceSession>, partition: &Partition) -> OsDetectionPartition {
     detect_root(
         image,
@@ -253,13 +223,16 @@ fn detect_logical_volume(
     partition: &Partition,
     lv: &crate::core::filesystem::volumes::lvm::LvmLogicalVolume,
 ) -> OsDetectionPartition {
+    let key = format!("lvm:{}:{}", partition.id, lv.index);
     let entry = OsDetectionPartition {
-        partition_label: format!("LV {}/{} · {}", partition.id, lv.index, lv.name),
+        partition_label: volume_table(image)
+            .by_key(&key)
+            .map_or_else(|| lv.name.clone(), |volume| volume.label()),
         partition_kind: format!("lvm:{}", kind_str(lv.kind)),
         ..unsupported_partition_entry(partition)
     };
     if supports_os_detect(lv.kind) {
-        detect_root(image, format!("lvm:{}:{}", partition.id, lv.index), entry)
+        detect_root(image, key, entry)
     } else {
         entry
     }
@@ -295,15 +268,7 @@ fn unsupported_partition_entry(partition: &Partition) -> OsDetectionPartition {
 }
 
 fn partition_label(partition: &Partition) -> String {
-    if let Some(label) = partition.label.as_ref() {
-        return label.clone();
-    }
-    format!(
-        "Partition {} · {} · LBA {}",
-        partition.id,
-        kind_str(partition.kind),
-        partition.start_lba
-    )
+    volume_label(u32::from(partition.id), partition.label.as_deref())
 }
 
 /// Filesystems whose `fs_tree::children_for_image` walk + path-component

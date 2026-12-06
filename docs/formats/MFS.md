@@ -12,9 +12,9 @@ LovelyCarve 使用纯 Rust 只读打开 Macintosh MFS。可直接打开包含 MF
 ## CLI 示例
 
 ```text
-lovelycarve-cli --image floppy.image ls /floppy/part:0
-lovelycarve-cli --image floppy.image streams /floppy/part:0/Document
-lovelycarve-cli --image floppy.image export /floppy/part:0/Document --stream com.apple.ResourceFork -o Document.rsrc
+lovelycarve-cli --image floppy.image ls /floppy/p0
+lovelycarve-cli --image floppy.image streams /floppy/p0/Document
+lovelycarve-cli --image floppy.image export /floppy/p0/Document --stream com.apple.ResourceFork -o Document.rsrc
 ```
 
 ## 限制与验证

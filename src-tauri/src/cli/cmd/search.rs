@@ -10,6 +10,7 @@ use crate::{
         render,
         types::{parse_host_path, HostPath},
         unreadable::Unreadable,
+        volume_names::VolumeNames,
         workspace::Evidence,
         CliError, Output,
     },
@@ -213,6 +214,7 @@ pub async fn run(exec: &Exec, args: SearchArgs) -> Result<Output, CliError> {
         SearchCommand::Ls(list) => {
             let mut items = Vec::new();
             for evidence in chosen(exec, list.evidence.as_deref()).await? {
+                let names = VolumeNames::of_evidence(exec, &evidence.image_id).await;
                 let history = crate::commands::search::global_search::global_search_history_list(
                     exec.state(),
                     evidence.image_id.clone(),
@@ -235,7 +237,7 @@ pub async fn run(exec: &Exec, args: SearchArgs) -> Result<Output, CliError> {
                     value["evidence"] = json!(evidence.alias);
                     value["patternText"] = json!(pattern_text);
                     let mut missing = Unreadable::default();
-                    missing.add_gaps(&evidence.alias, &gaps);
+                    missing.add_gaps(&evidence.alias, &names, &gaps);
                     missing.insert_into(&mut value);
                     items.push(value);
                 }
@@ -258,13 +260,13 @@ pub async fn run(exec: &Exec, args: SearchArgs) -> Result<Output, CliError> {
             )
             .await
             .map_err(operation("global_search_hits_page"))?;
-            let mut paths =
-                super::browse::VolumePaths::new(exec, &evidence.alias, &evidence.image_id);
+            let paths =
+                super::browse::VolumePaths::new(exec, &evidence.alias, &evidence.image_id).await;
             let total = page.total;
             let mut items: Vec<Value> = Vec::with_capacity(page.items.len());
             for hit in page.items {
                 items.push(json!({
-                    "path": super::find::hit_address(&mut paths, &hit.volume_key, &hit.file_path, &hit.node_id).await?,
+                    "path": super::find::hit_address(&paths, &hit.volume_key, &hit.file_path, &hit.file_name, &hit.node_id),
                     "offset": hit.file_offset,
                     "length": hit.match_len,
                     "encoding": hit.encoding,

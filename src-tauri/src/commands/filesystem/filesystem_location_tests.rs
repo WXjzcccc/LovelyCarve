@@ -69,7 +69,7 @@ fn indexed_file_location_stops_at_unindexed_partition_or_root() {
         );
         let mut frames = vec![frame("root", "/")];
         if parent != "root" {
-            frames.push(frame("part:0", "Linux_系统_主卷"));
+            frames.push(frame("part:0", "p0"));
         }
         frames.push(frame("ext4:part:0:12", "etc"));
         assert_eq!(
@@ -105,7 +105,7 @@ fn indexed_directory_location_retains_the_target_directory() {
             volume_key: "part:0".into(),
             frames: vec![
                 frame("root", "/"),
-                frame("part:0", "Linux_系统_主卷"),
+                frame("part:0", "p0"),
                 frame("ext4:part:0:12", "etc")
             ],
             file_id: None,
@@ -142,7 +142,7 @@ fn virtual_nodes_do_not_require_an_index_record() {
             FsLocateResult {
                 node_id: node_id.into(),
                 volume_key: "part:0".into(),
-                frames: vec![frame("root", "/"), frame("part:0", "Linux_系统_主卷")],
+                frames: vec![frame("root", "/"), frame("part:0", "p0")],
                 file_id: Some(node_id.into()),
             }
         );

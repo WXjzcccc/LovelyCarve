@@ -6,7 +6,7 @@ LovelyCarve 是一个 Tauri v2 桌面取证工具，另有共用同一后端、�
 
 原镜像缺失时，`image_load` 可恢复当前案件已发布的文件系统索引：校验索引格式、检材与卷身份、构建时间和指纹后，沿用案件检材 ID 建立 `index_only` 会话。目录分页、过滤与元数据查询仍由只读的卷索引提供；原镜像的分区几何未知，且所有字节读取都明确失败，不触发自动建索引、哈希或平台识别。文件预览默认显示索引属性，独立窗口同步这一状态。恢复原路径的镜像后重新打开检材，会替换离线会话并恢复正常读取；没有有效当前索引时仍报告打开失败。
 
-离线会话的分析来源定位通过已验证的当前卷索引解析卷入口、祖先链与卷内路径；LVM 逻辑卷可位于分区索引的子树中，无需原盘分区几何。解析保留符号链接跳转限制与删除项唯一性要求，目录未被索引时提示恢复原镜像，定位成功后仍只提供索引属性。
+离线会话的分析来源定位通过已验证的当前卷索引解析卷入口、祖先链与卷内路径；逻辑卷与 APFS 卷各有自己的索引，无需原盘分区几何。解析保留符号链接跳转限制与删除项唯一性要求，目录未被索引时提示恢复原镜像，定位成功后仍只提供索引属性。
 
 使用与构建入口见 [文档导航](README.md) 和 [开发指南](DEVELOPMENT.md)。本文先按代码结构、证据读取、任务与插件、案件存储与索引、分析功能组织后端实现，再记录主窗口的界面与交互约定；各格式的实现范围与读取器维护要求见 [格式与读取器](formats/README.md)。
 
@@ -1039,9 +1039,9 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 `global_search_store/reference_tests.rs` 对照原 SQL 固定。运行中的搜索首批命中立即成块、之后至多每秒
 写成一个命中块，收尾（`finish`）把一次搜索的命中块与摘要合并为一个，补算哈希结束时再合并一次。默认上限
 20 万条命中（4 万个文件）：原表 212 MB、写入 2.4 s，现在 16 MB、0.5 s（合并另需约 0.2 s）；去重分页
-0.5–0.9 s → 约 9 ms，关键词分页 0.34 s → 约 25 ms，普通分页约 2 ms（摘要没有并入命中块时约 18 ms）。引擎 `core::search::global_search` 从台账读出检材各卷当前的索引文件，按范围（分区/
-标签/树节点或卷内路径）解析可扫对象——分区按卷键选索引，分区索引包含其中的逻辑卷；树节点在所在卷的索引里
-定位，目录（含逻辑卷的根）就是索引里它名下的那段子树——可选已删除文件、
+0.5–0.9 s → 约 9 ms，关键词分页 0.34 s → 约 25 ms，普通分页约 2 ms（摘要没有并入命中块时约 18 ms）。引擎 `core::search::global_search` 从台账读出检材各卷当前的索引文件，按范围（卷/
+标签/树节点或卷内路径）解析可扫对象——卷按卷键选索引，逻辑卷与 APFS 卷各有自己的索引，容器分区没有；树节点在所在卷的索引里
+定位，目录就是索引里它名下的那段子树——可选已删除文件、
 未分配空间（`$未分配簇`/`diskgap:` 虚拟节点直读镜像字节）与命中源 MD5/SHA256 回填；关键词走 Aho-Corasick（`core::search::keyword::keyword_search`，编码页可选），
 各编码的字节变体在编译时合并进一台自动机（`keyword_literals`），相同字节只保留最高优先级编码的来源。
 纯 ASCII 词是「忽略大小写」模式，由自动机的 ASCII 大小写等价表匹配，不复制并折叠扫描缓冲区；非 ASCII
@@ -1169,6 +1169,34 @@ from_apps/data_types/pairs/text/show_delete），两级勾选按 `(from_app, typ
 明细表（序号/时间/类型/内容/时间类型）、双击文件行经 `fs_node_locate` 跳回文件列表、配置弹窗（当前
 检材的应用树两级勾选）与 CSV 导出。mactime body-file 导出模块为 `core::timeline::mactime`（命令
 `fs_timeline_export`）。
+
+## 卷表
+
+一份检材的卷由卷表（`core::filesystem::volume_table`）统一编号，它是卷名的唯一来源：检材根、CLI 地址、
+结果里的地址、卷索引的范围、桌面端的「分区 N」与 Python 读取库都取自它。分区表的每个表项是一个卷，编号即
+分区号（`part:N` 是卷 `N`，从 0 起），不能浏览的引导分区、交换分区、未解锁的加密分区和多设备文件系统的成员
+设备也占编号；没有分区表时整盘是卷 0。容器里的卷——LVM 逻辑卷、APFS 卷、APFS 快照——接在最大的分区号之后，
+按容器的顺序编号，同一容器内卷在快照之前。检材根把它们平铺列为 `p<N>`（节点 `name`），容器不是路径的一级：
+LVM 分区只列卷组的未分配区段，APFS 容器列出为空。节点 ID 与卷键（`part:N`、`lvm:N:M`、`apfs:part:N:I:`）不变，
+只作不透明的标识；目录、归档、AD1、备份与 Docker 镜像等逻辑检材没有卷表，地址从唯一的根条目之下写起。
+
+**编号稳定。** 卷表随会话缓存（`EvidenceSession.volumes`），解锁、APFS 密钥到达或撤回时重建。分区号来自分区表，
+容器内各卷的编号按会话第一次见到的顺序给出，已给出的不再变动，之后出现的卷（如解锁后才读得到的逻辑卷）取下一个
+空号。案件把容器内各卷的编号保存在设置 `volume.numbers.<检材 ID>`（根节点 ID → 编号），检材载入时先以它为种子
+（`app::workflows::evidence::volumes::seed_numbers`），建表或解锁后保存新给出的编号（`save_numbers`），所以每个
+打开案件的进程、以及直接读案件文件的 `results` 命令都给同一个卷同一个编号。离线会话按索引恢复的根条目
+（已命名为 `p<N>`）重建卷表。
+
+**索引以卷为单位。** 卷表标出每个卷是否有自己的索引（`TableVolume::indexed`）：有文件系统的分区、逻辑卷与
+APFS 卷各一个；容器分区、APFS 快照与成员设备没有，建立索引时拒绝容器并列出它包含的卷
+（`volume_snapshot::build`）。`browsable_volume_keys` 与 `FsAll` 都从卷表派生，全局搜索、时间线与 `find`
+因此每个文件只读一次。
+
+**入口。** 桌面端经 `fs_volumes` 取卷表（`VolumeView`：编号、名称、节点 ID、卷键、角色、文件系统、卷名、所在容器、
+成员关系、能否浏览与是否建索引），目录树据此把根条目显示为「分区 N」并附上卷名；CLI 的地址解析、`volumes` 与结果里的地址
+用 `Exec::volume_table`；Python 读取库由原生 `Image.volume_table` 取得同一张表。识别出的系统按卷表命名目标标签
+（`Ubuntu 22.04 · p3`），fstab 的设备一栏解析 `UUID=`、`LABEL=`、`PARTUUID=`、`/dev/mapper/…`、`/dev/<卷组>/<卷>`
+以及 `/dev/disk/by-uuid|by-label|by-partuuid|by-id/dm-uuid-LVM-…` 链接，挂载关系因此能对应到卷表中的卷。
 
 ## 卷索引
 
@@ -1493,8 +1521,10 @@ CLI 构建不启用 `desktop` 特性，不链接 Tauri、WebView 或 GUI 工具�
 能否与其他查询并发、删除确认、使结果不完整的字段、查找结果为空时的 `notFound`，以及只在进程存活期间有意义的
 命令（`unlock`、`raid assemble`、`carve start`、`vss open`、`mount`，一次性运行时以 `needsBackend` 拒绝）。
 命令直接调用 `commands::*` 的函数（传 `host::State` 等宿主类型），与桌面端 IPC 走同一份实现；`schema`、帮助、
-补全和代理技能的命令参考都由这棵命令树生成。地址（`/<别名>/<卷>/<路径>`、`/<别名>/@<节点 ID>`）由
-`cli/types.rs` 解析，`cli/workspace.rs` 维护别名（案件检材的别名保存在案件设置 `cli.alias.<规范化路径的哈希>`，
+补全和代理技能的命令参考都由这棵命令树生成。地址（`/<别名>/p<N>/<路径>`、`/<别名>/@<节点 ID>`）由
+`cli/types.rs` 解析，卷这一段按[卷表](#卷表)查找（也接受 `P3`、`分区3`），结果里的地址经 `cli/volume_names.rs` 由卷表生成，
+解析失败时 `cli/addressing.rs` 在消息与 `details` 中给出改对所需的提示（旧 ID、卷名与设备名所指的卷、容器包含的卷、
+目录里相近的名称、同一路径所在的其他卷，以及经过系统挂载点时挂在那里的卷），`cli/workspace.rs` 维护别名（案件检材的别名保存在案件设置 `cli.alias.<规范化路径的哈希>`，
 所有进程看到同一个地址），`cli/browsing.rs` 与 `cli/navigation.rs` 用索引分页驱动
 `core::filesystem::tree::path_resolution`（与 Python 读取库共用的名称匹配与符号链接规则），把地址解析为从检材根到节点的位置，
 `cli/msys.rs` 还原 Git Bash / MSYS2 改写的地址。
@@ -1728,7 +1758,7 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 | --- | --- | --- |
 | 案件与证据 | 主壳、案件管理、文件会话、文件列表「作为检材打开」 | `case_*`、`image_load`、`image_nested_path`、`image_unload`、`physical_disks_list`、`image-load-progress` |
 | 镜像信息 | 分区、校验、识别与 RAID | `image_info`、`autodetect_evidence`、`case_evidence_platform_set`（手动指定平台）、`raid_*`、`image_list`（手动重组选择成员）、`autodetect-finished` / `autodetect-failed`、`raid-detect-progress` |
-| 文件浏览与预览 | 文件列表、详情、独立预览窗 | `fs_children*`、`fs_flat_*`、`fs_subtree_empty_dirs`、`fs_docker_prepare`、`win_drive_letters`、`fs_read*`、`fs_media_*`、`fs_preview*`、原类型预览命令 |
+| 文件浏览与预览 | 文件列表、详情、独立预览窗 | `fs_children*`、`fs_volumes`（卷表：目录树的卷名、搜索范围、案件管理的卷快照）、`fs_flat_*`、`fs_subtree_empty_dirs`、`fs_docker_prepare`、`win_drive_letters`、`fs_read*`、`fs_media_*`、`fs_preview*`、原类型预览命令 |
 | 索引与快照 | 卷快照、全显和文件查询 | `snapshot_*`、`fs_child_counts`、`snapshot-build-progress`；目录与全显经 `fs_children_page` / `fs_flat_page` 读取卷索引 |
 | 标签与派生数据 | 文件列表的标签、哈希与类型列 | `fs_tags_*`、`fs_digest_load_nodes` / `fs_digest_persist`、`fs_identify_type`、`fs_ftype_load_nodes` / `fs_ftype_persist` |
 | 校验与导出 | 哈希、导出任务 | `image_hash_compute`、`image_export_raw`、`fs_digest`、`fs_export*`、`image-hash-progress`、`image-export-progress`、`fs-export-dir-progress` |

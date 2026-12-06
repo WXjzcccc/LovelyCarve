@@ -14,7 +14,7 @@ describe('unreadable directories', () => {
   });
   it('are listed with their volume and error, and counted beyond the named ones', () => {
     const directories = [directory({ path: '/a/b' }), directory({ volume_key: '', path: '/c' })];
-    expect(unreadableDirectoryLines({ count: 2, directories })).toBe('part:2 /a/b：no clusters\n/c：no clusters');
-    expect(unreadableDirectoryLines({ count: 30, directories: directories.slice(0, 1) })).toBe('part:2 /a/b：no clusters\n另有 29 个');
+    expect(unreadableDirectoryLines({ count: 2, directories })).toBe('分区 2 /a/b：no clusters\n/c：no clusters');
+    expect(unreadableDirectoryLines({ count: 30, directories: directories.slice(0, 1) })).toBe('分区 2 /a/b：no clusters\n另有 29 个');
   });
 });

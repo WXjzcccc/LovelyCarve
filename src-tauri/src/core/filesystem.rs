@@ -17,4 +17,5 @@ pub mod session_thread;
 pub mod tree;
 pub mod unalloc;
 pub mod volume_identity;
+pub mod volume_table;
 pub mod volumes;

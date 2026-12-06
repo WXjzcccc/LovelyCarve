@@ -8,6 +8,7 @@
 //! people and JSON with `--json`. A case backend (`case open`) keeps evidence
 //! open between commands; without one each command runs in its own process.
 //! `rpc` reaches every registered backend command by name.
+mod addressing;
 pub(crate) mod backend;
 mod background;
 mod batch;
@@ -39,6 +40,7 @@ mod text;
 mod timezone;
 mod types;
 mod unreadable;
+mod volume_names;
 mod wire;
 mod workspace;
 

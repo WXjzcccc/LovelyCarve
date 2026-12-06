@@ -1,6 +1,6 @@
 ---
 name: lovelycarve-cli
-description: Use lovelycarve-cli for forensic analysis of disk images, folders, archives, backups, physical disks and RAID members. Browse, search, recover, unlock, hash and export evidence by address (/<alias>/<volume>/<path>), with text or JSON results and a case backend that keeps evidence open. Applies to CLI analysis, not LovelyCarve source development or desktop UI operation.
+description: Use lovelycarve-cli for forensic analysis of disk images, folders, archives, backups, physical disks and RAID members. Browse, search, recover, unlock, hash and export evidence by address (/<alias>/p<N>/<path>), with text or JSON results and a case backend that keeps evidence open. Applies to CLI analysis, not LovelyCarve source development or desktop UI operation.
 ---
 
 # lovelycarve-cli
@@ -13,9 +13,10 @@ Quote executable paths; PowerShell needs the call operator `&`. Single-quote a `
 
 ## Addresses
 
-- `/` lists the evidence, `/<alias>` one evidence item's partitions and volumes, and `/<alias>/<volume>/<path>` a file: `/nas/part:0/etc/passwd`. The volume segment is the root entry's ID (`part:0`, `lvm:0:1`, `unsupported:0`); folder and archive evidence have one root entry such as `/<alias>/folder:` or `/<alias>/tar:`.
-- `/<alias>/@<node id>` names any node by the `id` a result returned — duplicate names, deleted entries, streams and unallocated space. Copy IDs and paths from results; never build them.
-- Every listed entry carries its `path`. NTFS, FAT/exFAT, HFS+ and case-insensitive APFS accept another letter case; symbolic links are followed as a shell follows them, and `stat` describes a final link itself.
+- `/` lists the evidence, `/<alias>` one evidence item's volumes, and `/<alias>/p<N>/<path>` a file on volume N: `/nas/p1/etc/passwd`. Every volume is numbered side by side from 0 — partition `N` is `pN`, and the logical volumes, APFS volumes and snapshots of containers follow the last partition — so LVM volume groups and APFS containers are never a level of a path. `volumes` prints the table: each volume's `path`, `kind`, `title` (logical volume or partition name), what a detected system `mounts` there (`/`, `/boot`, `C:`) and the container it is `in`. Folder and archive evidence have no volume level: `/<alias>/a.txt`.
+- `/<alias>/@<node id>` names any node by the `id` a result returned — duplicate names, deleted entries, streams and unallocated space. Copy IDs and paths from results; never build them, and never write an ID (`part:2`, `lvm:2:0`), a volume group, `/dev/…` or a drive letter as the volume segment.
+- Every `path` a result prints (`address` in analysis records) works as an address as it is. NTFS, FAT/exFAT, HFS+ and case-insensitive APFS accept another letter case; symbolic links are followed as a shell follows them, and `stat` describes a final link itself.
+- A `notFound` error says how to put the address right, in its message and in `details`: the volume table (`volumes`), the volume a segment meant (`suggested`), close names in the directory (`similar`), the same path on another volume (`elsewhere`) and the volume a system mounts where the path went (`mounted`). An empty `ls` of a mount point carries `mountedHere`: the files are on that volume.
 - Aliases come from `--as` or the file name and are saved in the case. `evidence ls` lists them.
 
 ## Start with a case
@@ -26,8 +27,8 @@ Every investigation starts by creating a case, or opening the user's existing on
 lovelycarve-cli case new "<new-absolute-case-dir>" --name "<case-name>" --open
 lovelycarve-cli -C "<case-dir>" evidence add "<absolute-evidence-path>" --as nas --wait
 lovelycarve-cli -C "<case-dir>" volumes
-lovelycarve-cli -C "<case-dir>" ls /nas/part:0
-lovelycarve-cli -C "<case-dir>" stat /nas/part:0/etc/os-release
+lovelycarve-cli -C "<case-dir>" ls /nas/p1
+lovelycarve-cli -C "<case-dir>" stat /nas/p1/etc/os-release
 lovelycarve-cli -C "<case-dir>" case close
 ```
 
@@ -35,15 +36,15 @@ lovelycarve-cli -C "<case-dir>" case close
 
 `evidence add --wait` waits for the volume indexes and reports them. Before relying on `find`, `grep` or an absence, check `volumes` or `index ls`: `ready` covers the volume, and so does `unsaved` until the case closes (the index file could not be written); `stale`, `truncated` and `partial` (directories could not be read) do not. Record encrypted, unsupported or unindexed volumes and unreadable directories as coverage limits. `--image <path>` opens evidence for one command without a case.
 
-Before running analyzers in a case, check what already ran: `analyze status` lists every analyzer on every target with its `state` and, when `published`, the `runId` and the record counts by type (`recordTypes`) to read with `results rows`. Read existing results instead of running analyzers again, and run only what is missing with `analyze run <plugin> --target <target-id> --missing`. See [plugin analysis](references/workflows.md#plugin-analysis).
+Before running analyzers in a case, check what already ran: `analyze status` lists every analyzer on every target with its `state` and, when `published`, the `runId` and the record counts by type (`recordTypes`) to read with `results rows`. Read existing results instead of running analyzers again, and run only what is missing with `analyze run <plugin> --target <target-id or address> --missing`. See [plugin analysis](references/workflows.md#plugin-analysis).
 
 ## Read only what the step needs
 
 Most results hold far more than one step needs: a directory page has up to 200 entries, `analyze status` a row per analyzer and target, `grep` up to 1000 hits with context. When the step needs only some entries, a few fields, a count, a state, or an ID, path or cursor for the next command, add `--jq '<expression>'` to the command and read what it prints. The jq interpreter (jaq) is built into the CLI — nothing to install, the same in every shell — and works on every one-shot command, including those a case backend serves; it implies `--json`. Each value prints on its own line, strings without quotes, so a path or ID can go straight into the next command:
 
 ```text
-lovelycarve-cli -C "<case-dir>" find "*" --under /nas/part:0/Users --type file --min-size 100M --jq '{truncated, items: [.items[] | {path, id, size}]}'
-lovelycarve-cli -C "<case-dir>" grep password /nas/part:0 -i --jq '{total, truncated, summary, files: ([.items[].path] | unique)}'
+lovelycarve-cli -C "<case-dir>" find "*" --under /nas/p2/Users --type file --min-size 100M --jq '{truncated, items: [.items[] | {path, id, size}]}'
+lovelycarve-cli -C "<case-dir>" grep password /nas/p1 -i --jq '{total, truncated, summary, files: ([.items[].path] | unique)}'
 lovelycarve-cli -C "<case-dir>" analyze status --evidence nas --jq '.summary, (.items[] | select(.state == "published") | {analyzer, target: .target.id, runId, recordTypes})'
 lovelycarve-cli -C "<case-dir>" results rows linux.user --evidence nas --all --jq '.items[] | {user: .title, uid: .values.uid, sources: [.sources[].address]}'
 ```

@@ -9,6 +9,7 @@ use crate::{
         exec::Exec,
         types::{parse_host_path, HostPath},
         unreadable::Unreadable,
+        volume_names::VolumeNames,
         workspace::Evidence,
         CliError, Output,
     },
@@ -216,7 +217,8 @@ fn query(
 }
 
 /// `result` and what it lacks.
-fn output(
+async fn output(
+    exec: &Exec,
     result: &impl Serialize,
     evidence: &Evidence,
     gaps: &IndexGaps,
@@ -225,8 +227,9 @@ fn output(
         return crate::cli::json_output(result);
     }
     let mut value = serde_json::to_value(crate::cli::wire::Camel(result))?;
+    let names = VolumeNames::of_evidence(exec, &evidence.image_id).await;
     let mut missing = Unreadable::default();
-    missing.add_gaps(&evidence.alias, gaps);
+    missing.add_gaps(&evidence.alias, &names, gaps);
     missing.insert_into(&mut value);
     Ok(Output::json(value))
 }
@@ -248,7 +251,7 @@ async fn selected(
     })
     .await
     .map_err(crate::cli::internal_error)??;
-    output(result, evidence, &gaps)
+    output(exec, result, evidence, &gaps).await
 }
 
 pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
@@ -286,7 +289,7 @@ pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
                 "range": serde_json::to_value(crate::cli::wire::Camel(range))?,
                 "types": serde_json::to_value(crate::cli::wire::Camel(types))?,
             });
-            output(&result, &evidence, &gaps)
+            output(exec, &result, &evidence, &gaps).await
         }
         TimelineCommand::Build(option) => {
             let evidence = exec.resolve_default(option.evidence.as_deref()).await?;
@@ -301,7 +304,7 @@ pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
                 unindexed: std::mem::take(&mut built.unindexed),
                 unreadable: std::mem::take(&mut built.unreadable),
             };
-            output(&built, &evidence, &gaps)
+            output(exec, &built, &evidence, &gaps).await
         }
         TimelineCommand::Ls(events) => {
             let evidence = exec

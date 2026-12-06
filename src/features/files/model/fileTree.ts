@@ -20,6 +20,8 @@ export interface TreeNodeData {
    * roots asynchronously and other nodes remain null.
    */
   driveLetter: string | null;
+  /** A volume's title at the evidence root (a partition label, a logical or APFS volume name). */
+  title?: string | null;
 }
 
 /** One render row. Depth and the v-for key derive from the RENDER PATH, not

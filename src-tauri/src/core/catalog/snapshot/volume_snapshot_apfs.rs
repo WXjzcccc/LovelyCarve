@@ -27,27 +27,32 @@ use crate::core::catalog::snapshot::volume_snapshot::{
     RowSink, SnapshotEntry, WalkOutcome, PROGRESS_EVERY,
 };
 use crate::core::common::error::Failure;
-use crate::core::evidence::image::{Partition, PartitionKind};
+use crate::core::evidence::image::PartitionKind;
 use crate::core::filesystem::evidence_session::EvidenceSession;
-use crate::core::filesystem::tree::fs_tree::{fs_unalloc_nodes, FsNode, Mactb, NodeKind};
+use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb, NodeKind};
 use crate::core::filesystem::tree::unreadable::UnreadableDirectory;
 use crate::core::filesystem::volumes::apfs::{
-    apfs_node_id, apfs_timestamps, apfs_volume_nodes, open_apfs_source, parse_apfs_id,
+    apfs_node_id, apfs_timestamps, open_apfs_source, parse_apfs_id, ApfsSource,
 };
 
-/// The partition behind `volume_key`, when that key names an APFS container
-/// (`part:N` only — APFS never sits inside LVM here). `None` sends the caller
-/// down the NTFS fast path / generic walker exactly as before.
-pub(crate) fn apfs_container_for_key(
-    image: &EvidenceSession,
-    volume_key: &str,
-) -> Option<Partition> {
-    let part_id = volume_key.strip_prefix("part:")?.parse::<u8>().ok()?;
-    image
+/// The APFS volume behind `volume_key` (`apfs:part:N:I:`, a volume's root,
+/// not a snapshot's): the source to open. `None` sends the caller down the
+/// NTFS fast path / generic walker exactly as before.
+pub(crate) fn apfs_volume_for_key(image: &EvidenceSession, volume_key: &str) -> Option<ApfsSource> {
+    let (source, path) = parse_apfs_id(volume_key)?;
+    let ApfsSource::Partition {
+        part_id,
+        snapshot_xid: None,
+        ..
+    } = source
+    else {
+        return None;
+    };
+    let container = image
         .partitions
         .iter()
-        .find(|partition| partition.id == part_id && partition.kind == PartitionKind::ApfsContainer)
-        .cloned()
+        .any(|partition| partition.id == part_id && partition.kind == PartitionKind::ApfsContainer);
+    (path.is_empty() && volume_key.ends_with(':') && container).then_some(source)
 }
 
 /// Inode fields the snapshot needs, kept compact because the map holds one
@@ -69,10 +74,10 @@ struct DirentEdge {
     kind: NodeKind,
 }
 
-/// Walks an APFS container with one catalog scan per volume. Same contract
-/// as the generic walk: cancellation bails with "snapshot build cancelled"; a
-/// volume that fails to open (a locked one, for instance) or to scan is
-/// reported as a directory that could not be read, and browsing lists it live;
+/// Walks an APFS volume with one catalog scan. Same contract as the generic
+/// walk: cancellation bails with "snapshot build cancelled"; a volume that
+/// fails to open (a locked one, for instance) or to scan is reported as its
+/// top level that could not be read, and browsing lists it live;
 /// `max_entries` flips `truncated`.
 pub(crate) fn walk_apfs_volume(
     image: &Arc<EvidenceSession>,
@@ -82,61 +87,28 @@ pub(crate) fn walk_apfs_volume(
     cancel: &CancellationToken,
     on_progress: &mut dyn FnMut(u64),
 ) -> anyhow::Result<WalkOutcome> {
-    let partition = apfs_container_for_key(image, volume_key)
-        .ok_or_else(|| anyhow!("not an APFS container key: {volume_key}"))?;
-
-    // The container root listing the generic walker records: one node per
-    // APFS volume, plus the whole-volume unallocated-clusters leaf (APFS has no
-    // recovery container). Volume nodes are recorded first, then descended.
-    let mut root_nodes = apfs_volume_nodes(Arc::clone(image), &partition)?;
-    root_nodes.extend(fs_unalloc_nodes(image, &partition));
+    let source = apfs_volume_for_key(image, volume_key)
+        .ok_or_else(|| anyhow!("not an APFS volume key: {volume_key}"))?;
 
     let mut outcome = WalkOutcome::default();
-    let unreadable = |node: &FsNode, path: &str, error: String| {
-        tracing::warn!("snapshot: APFS volume {}: {error}", node.id);
+    let unreadable = |error: String| {
+        tracing::warn!("snapshot: APFS volume {volume_key}: {error}");
         UnreadableDirectory {
             volume_key: volume_key.to_string(),
-            path: path.to_string(),
-            node_id: node.id.clone(),
+            path: String::new(),
+            node_id: volume_key.to_string(),
             error,
         }
     };
-
-    'volumes: for root_node in &root_nodes {
-        if cancel.is_cancelled() {
-            anyhow::bail!(Failure::cancelled("snapshot build cancelled"));
-        }
-        if outcome.entry_count as usize >= max_entries {
-            outcome.truncated = true;
-            outcome.unlisted.push(volume_key.to_string());
-            break;
-        }
-        let root_path = format!("/{}", root_node.name);
-        let line = SnapshotEntry {
-            parent: volume_key.to_string(),
-            node: root_node.clone(),
-            path: root_path.clone(),
-        };
-        sink.push(&line)?;
-        outcome.entry_count += 1;
-        if outcome.entry_count.is_multiple_of(PROGRESS_EVERY) {
-            on_progress(outcome.entry_count);
-        }
-        if root_node.kind != NodeKind::Dir || root_node.deleted {
-            continue;
-        }
-
-        // A volume node. Its id parses back to the (partition, volume_index)
-        // source the live dispatcher opens.
-        let Some((source, _)) = parse_apfs_id(&root_node.id) else {
-            continue;
-        };
+    if cancel.is_cancelled() {
+        anyhow::bail!(Failure::cancelled("snapshot build cancelled"));
+    }
+    'volume: {
         let volume = match open_apfs_source(image, source) {
             Ok(volume) => volume,
             Err(err) => {
-                let found = unreadable(root_node, &root_path, format!("{err:#}"));
-                outcome.unreadable.push(found);
-                continue;
+                outcome.unreadable.push(unreadable(format!("{err:#}")));
+                break 'volume;
             }
         };
 
@@ -196,11 +168,10 @@ pub(crate) fn walk_apfs_volume(
                 anyhow::bail!(Failure::cancelled("snapshot build cancelled"));
             }
             Err(err) => {
-                // One unreadable volume shouldn't abort the container's walk,
-                // as one unreadable directory doesn't abort the generic one.
-                let found = unreadable(root_node, &root_path, format!("{err:#}"));
-                outcome.unreadable.push(found);
-                continue;
+                // An unreadable catalog leaves the volume to be listed live,
+                // as an unreadable directory does in the generic walk.
+                outcome.unreadable.push(unreadable(format!("{err:#}")));
+                break 'volume;
             }
         }
 
@@ -227,22 +198,20 @@ pub(crate) fn walk_apfs_volume(
         }
 
         let (part_id, volume_index) = match source {
-            crate::core::filesystem::volumes::apfs::ApfsSource::Partition {
+            ApfsSource::Partition {
                 part_id,
                 volume_index,
                 ..
             } => (part_id, volume_index),
-            crate::core::filesystem::volumes::apfs::ApfsSource::LegacyPartition(part_id) => {
-                (part_id, 0)
-            }
+            ApfsSource::LegacyPartition(part_id) => (part_id, 0),
         };
 
-        // Explicit-stack DFS from the volume root OID, rebuilding volume-
-        // relative paths (node ids hex-encode them) and full snapshot paths
-        // (prefixed with the volume node's name). `visited` guards OID cycles
-        // from corrupt parent references.
+        // Explicit-stack DFS from the volume root OID, rebuilding the
+        // volume-relative paths that both the rows and the node ids (which
+        // hex-encode them) carry. `visited` guards OID cycles from corrupt
+        // parent references.
         let mut stack: Vec<(u64, String, String)> =
-            vec![(ROOT_DIR_RECORD, String::new(), root_node.id.clone())];
+            vec![(ROOT_DIR_RECORD, String::new(), volume_key.to_string())];
         let mut visited: HashSet<u64> = HashSet::new();
         visited.insert(ROOT_DIR_RECORD);
 
@@ -256,13 +225,11 @@ pub(crate) fn walk_apfs_volume(
             for edge in edges {
                 if outcome.entry_count as usize >= max_entries {
                     outcome.truncated = true;
-                    // The volumes after this one have no rows yet.
-                    outcome.unlisted.push(volume_key.to_string());
                     outcome.unlisted.push(parent_node_id);
                     outcome
                         .unlisted
                         .extend(stack.into_iter().map(|(_, _, id)| id));
-                    break 'volumes;
+                    break 'volume;
                 }
                 let rel_path = if dir_rel_path.is_empty() {
                     format!("/{}", edge.name)
@@ -299,7 +266,7 @@ pub(crate) fn walk_apfs_volume(
                 let line = SnapshotEntry {
                     parent: parent_node_id.clone(),
                     node,
-                    path: format!("{root_path}{rel_path}"),
+                    path: rel_path.clone(),
                 };
                 sink.push(&line)?;
                 outcome.entry_count += 1;
@@ -341,12 +308,16 @@ mod tests {
             .iter()
             .find(|partition| partition.kind == PartitionKind::ApfsContainer)
             .unwrap();
-        let key = format!("part:{}", partition.id);
+        let key = apfs_node_id(partition.id, 0, "");
         let cancel = CancellationToken::new();
         let mut rows: Vec<SnapshotEntry> = Vec::new();
         walk_apfs_volume(&image, &key, &mut rows, 100, &cancel, &mut |_| {}).unwrap();
+        // Paths start at the volume's root.
+        assert!(rows
+            .iter()
+            .all(|row| row.path.starts_with('/') && !row.path.starts_with("/APFS_")));
         let snapshot = walked_listings(rows);
-        let root = apfs_node_id(partition.id, 0, "");
+        let root = key.clone();
         let live = children_for_image(&image, &root).unwrap();
         let stored = snapshot.children(&root).unwrap();
         assert_eq!(
@@ -376,9 +347,9 @@ mod tests {
     }
 
     /// Env-gated equivalence guard: `LOVELYCARVE_APFS_SNAPSHOT_TEST` points at
-    /// an image with an APFS container. Runs the fast-path walk and checks
-    /// that, for the container root and a bounded breadth-first sample of
-    /// directories, the walked listing is JSON-identical to the live
+    /// an image with an APFS container. Runs the fast-path walk of its first
+    /// volume and checks that, for the volume root and a bounded breadth-first
+    /// sample of directories, the walked listing is JSON-identical to the live
     /// `children_for_image` listing — the exact property `fs_children` relies
     /// on when serving from an index.
     #[test]
@@ -393,7 +364,7 @@ mod tests {
             .find(|partition| partition.kind == PartitionKind::ApfsContainer)
             .cloned()
             .expect("expected an APFS container partition");
-        let volume_key = format!("part:{}", partition.id);
+        let volume_key = apfs_node_id(partition.id, 0, "");
 
         let cancel = CancellationToken::new();
         let mut rows: Vec<SnapshotEntry> = Vec::new();

@@ -48,7 +48,7 @@ fn case() -> tempfile::TempDir {
             target: &RunTarget {
                 kind: "system".to_owned(),
                 id: "linux@part:1".to_owned(),
-                label: "Linux · part:1".to_owned(),
+                label: "Linux · p1".to_owned(),
             },
             options: &json!({}),
             profile: &json!({}),
@@ -151,7 +151,7 @@ fn results_are_read_while_another_process_holds_the_case() {
     assert_eq!(first["total"], 3);
     assert_eq!(
         first["items"][0]["sources"][0]["address"],
-        json!("/img-1/part:1/etc/passwd")
+        json!("/img-1/p1/etc/passwd")
     );
     let cursor = first["nextCursor"].as_str().expect("next page").to_owned();
     let second = read_json(
@@ -208,7 +208,7 @@ fn exports_write_a_new_file_only_and_unknown_types_name_their_producers() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "recordId,runId,title,name,uid,sources");
     assert!(
-        lines[1].ends_with(",root,0,/img-1/part:1/etc/passwd"),
+        lines[1].ends_with(",root,0,/img-1/p1/etc/passwd"),
         "{}",
         lines[1]
     );

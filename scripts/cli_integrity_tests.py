@@ -12,7 +12,7 @@ import zipfile
 from cli_optical_tests import iso_fixture
 from cli_support import REPOSITORY, backend_records, request
 
-PATH = "/dfvfs_ext2/part:0/passwords.txt"
+PATH = "/dfvfs_ext2/p0/passwords.txt"
 
 
 def faults_of(digest):
@@ -27,7 +27,7 @@ def unreadable_directories(cli, root):
     image.write_bytes(iso_fixture(missing=b"BROKEN")[0])
     case = root / "unreadable-case"
     scope = ("-C", case)
-    volume, broken = "/disc/part:0", "/disc/part:0/BROKEN"
+    volume, broken = "/disc/p0", "/disc/p0/BROKEN"
     cli.run("case", "new", case, "--name", "Unreadable")
     [index] = cli.json(*scope, "evidence", "add", image, "--wait")["indexes"]
     [missing] = index["unreadableDirs"]
@@ -87,7 +87,7 @@ def unindexed_volume(cli, root):
         request("find", "find", "*"),
         *(request(key, *command) for key, command in commands.items()),
         request("wait", "tasks", "wait"),
-        request("rm", "index", "rm", "/ev/part:1", "-y"),
+        request("rm", "index", "rm", "/ev/p1", "-y"),
         *(request(f"{key}-without", *command) for key, command in commands.items()),
         request("events", "timeline", "ls", "--type", "2"),
         request("saved", "search", "ls"),
@@ -97,11 +97,11 @@ def unindexed_volume(cli, root):
     for key in commands:
         assert "unindexed" not in rows[key]["result"] and "warning" not in rows[key], rows[key]
         lacking = rows[f"{key}-without"]
-        assert lacking["result"]["unindexed"] == ["/ev/part:1"], lacking
-        assert lacking["warning"]["details"]["fields"] == {"unindexed": ["/ev/part:1"]}, lacking
+        assert lacking["result"]["unindexed"] == ["/ev/p1"], lacking
+        assert lacking["warning"]["details"]["fields"] == {"unindexed": ["/ev/p1"]}, lacking
     # Plugin events do not come from the index.
     assert "unindexed" not in rows["events"]["result"], rows["events"]
-    assert [item.get("unindexed") for item in rows["saved"]["result"]["items"]] == [["/ev/part:1"], None], rows["saved"]
+    assert [item.get("unindexed") for item in rows["saved"]["result"]["items"]] == [["/ev/p1"], None], rows["saved"]
 
 
 def test_integrity(cli, root):
@@ -110,7 +110,7 @@ def test_integrity(cli, root):
     evidence.mkdir()
     (evidence / "hello.txt").write_bytes(b"authentic")
     scope = ("--image", evidence)
-    source = "/evidence/folder:"
+    source = "/evidence"
     # Existing destinations survive file, ZIP and tree exports.
     existing = root / "existing.bin"
     existing.write_bytes(b"do not replace")

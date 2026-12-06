@@ -152,14 +152,24 @@ fn windows_absolute(target: &str) -> bool {
     }
 }
 
-/// Whether a root entry answers to `component`: its ID, and for a partition
-/// whose contents are not readable yet (`unsupported:N`, such as a locked
-/// encrypted volume) also `part:N`, the address it has once unlocked.
-pub fn root_id_matches(node_id: &str, component: &str) -> bool {
-    node_id == component
-        || node_id
-            .strip_prefix("unsupported:")
-            .is_some_and(|number| component.strip_prefix("part:") == Some(number))
+/// The name of the evidence-root entry `component` names. A volume answers
+/// to `p<N>` written in either case or as `分区N` / `分区 N`, a partition gap
+/// to `gap<N>` and the Docker group to `docker` in any case; anything else is
+/// a name as it is.
+pub fn root_entry_name(component: &str) -> String {
+    use crate::core::filesystem::volume_table::{volume_name, volume_number};
+    if let Some(number) = volume_number(component) {
+        return volume_name(number);
+    }
+    let lower = component.to_ascii_lowercase();
+    let gap = lower
+        .strip_prefix("gap")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    if gap || lower == "docker" {
+        lower
+    } else {
+        component.to_owned()
+    }
 }
 
 /// Whether `name` matches `wanted` once case is ignored, by the rule of the
@@ -246,7 +256,8 @@ pub fn case_rule(image: &Arc<EvidenceSession>, parent: &str) -> anyhow::Result<C
 #[derive(Debug)]
 pub struct Lookup {
     parent: String,
-    at_root: bool,
+    /// At the evidence root: the entry's name as [`root_entry_name`] writes it.
+    root_name: Option<String>,
     name: String,
     folded_name: String,
     exact: Option<FsNode>,
@@ -259,7 +270,7 @@ impl Lookup {
     fn new(parent: &str, at_root: bool, name: String) -> Self {
         Self {
             parent: parent.to_owned(),
-            at_root,
+            root_name: at_root.then(|| root_entry_name(&name)),
             folded_name: name.to_lowercase(),
             name,
             exact: None,
@@ -275,10 +286,9 @@ impl Lookup {
     }
 
     /// Consider one entry of the directory. At the evidence root an entry
-    /// also answers to its ID; a name equal to another entry's ID counts as
-    /// a duplicate instead of silently choosing either.
+    /// also answers to the other ways of writing its name (`P4`, `分区4`).
     pub fn offer(&mut self, node: FsNode) {
-        if node.name == self.name || (self.at_root && root_id_matches(&node.id, &self.name)) {
+        if node.name == self.name || self.root_name.as_ref() == Some(&node.name) {
             if self.exact.is_some() {
                 self.exact_duplicate = true;
             } else {
@@ -335,6 +345,19 @@ impl PathResolution {
             last_link,
             location,
             0,
+        )
+    }
+
+    /// Resolve `path` below `root`, which neither `/` nor `..` leaves: the
+    /// single root entry of a logical source (a folder, an archive), whose
+    /// paths start below it.
+    pub fn within(root: &[(String, String)], path: &str, last_link: LastLink) -> Self {
+        Self::start(
+            path.to_owned(),
+            path.split('/').map(str::to_owned),
+            last_link,
+            root.to_vec(),
+            root.len(),
         )
     }
 

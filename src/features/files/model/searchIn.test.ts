@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { searchInKind, searchInLabel } from './searchIn';
 
 describe('searchInKind', () => {
-  it('names partitions, directories and files', () => {
+  it('names volumes, directories and files', () => {
     expect(searchInKind({ id: 'part:2', kind: 'dir' })).toBe('partition');
-    expect(searchInKind({ id: 'lvm:2:0', kind: 'dir' })).toBe('dir');
+    expect(searchInKind({ id: 'lvm:2:0', kind: 'dir' })).toBe('partition');
     expect(searchInKind({ id: '1234', kind: 'file' })).toBe('file');
   });
 

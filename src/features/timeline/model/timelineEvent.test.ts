@@ -13,7 +13,7 @@ describe('timeline events', () => {
   it('names plugins by name and file events by volume', () => {
     const name = (id: string) => (id === 'org.example' ? '示例插件' : id);
     expect(sourceLabel({ data_type: 2, from_app: 'org.example' }, name)).toBe('示例插件');
-    expect(sourceLabel({ data_type: 1, from_app: 'part:3' }, name)).toBe('part:3');
+    expect(sourceLabel({ data_type: 1, from_app: 'part:3' }, name)).toBe('分区 3');
     expect(sourceLabel({ data_type: 1, from_app: '' }, name)).toBe('文件系统');
   });
 });

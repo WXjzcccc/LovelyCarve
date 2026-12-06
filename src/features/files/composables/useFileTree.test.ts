@@ -3,9 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { effectScope, nextTick, ref, type EffectScope } from 'vue';
 import { useFileTree } from './useFileTree';
 import type { FsNode, Page } from '../../../lib/ipc/fs/types';
-const calls = vi.hoisted(() => ({ children: vi.fn(), page: vi.fn(), counts: vi.fn(), empty: vi.fn(), letters: vi.fn(), error: vi.fn() }));
+const calls = vi.hoisted(() => ({ children: vi.fn(), page: vi.fn(), counts: vi.fn(), empty: vi.fn(), letters: vi.fn(), error: vi.fn(), volumes: vi.fn() }));
 vi.mock('./containerReads', () => ({ containerFsChildren: calls.children, containerFsChildrenPage: calls.page }));
-vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildCounts: calls.counts, fsSubtreeEmptyDirs: calls.empty }));
+vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildCounts: calls.counts, fsSubtreeEmptyDirs: calls.empty, fsVolumes: calls.volumes }));
 vi.mock('../../../lib/ipc/filesystemMetadata', () => ({ winDriveLetters: calls.letters }));
 vi.mock('../../../composables/useToast', () => ({ notifyError: calls.error }));
 const entry = (id: string, kind: FsNode['kind'] = 'dir'): FsNode => ({ id, name: id, kind, deleted: false } as FsNode);
@@ -25,7 +25,7 @@ beforeEach(() => {
   calls.children.mockImplementation(async ({ parentId }: { parentId: string }) => parentId === 'root' ? [entry('part:1')] : []);
   routePages(() => []);
   calls.counts.mockImplementation(async ({ parentIds }: { parentIds: string[] }) => Object.fromEntries(parentIds.map(id => [id, 1])));
-  calls.empty.mockResolvedValue({}); calls.letters.mockResolvedValue({ assignments: [], ambiguous: false });
+  calls.empty.mockResolvedValue({}); calls.letters.mockResolvedValue({ assignments: [], ambiguous: false }); calls.volumes.mockResolvedValue([]);
 });
 afterEach(() => scope?.stop());
 it('keeps directory expansion bounded and sends the overflow leaf to the parent listing', async () => {
@@ -34,6 +34,16 @@ it('keeps directory expansion bounded and sends the overflow leaf to the parent 
   expect(tree.visibleRows.value).toHaveLength(302);
   const last = tree.visibleRows.value.at(-1)!.node; expect(last.name).toContain('其余 1 项'); tree.onRowClick(last);
   expect(navigate).toHaveBeenCalledExactlyOnceWith([{ id: 'root', name: '/' }, { id: 'part:1', name: 'part:1' }]); expect(open).not.toHaveBeenCalled();
+});
+it('gives the volumes at the evidence root their titles, and works without the volume table', async () => {
+  calls.volumes.mockResolvedValueOnce([{ node_id: 'part:1', title: 'ubuntu-vg' }]);
+  const tree = setup(); await settle();
+  expect(tree.visibleRows.value.map(row => [row.node.id, row.node.title])).toEqual([['part:1', 'ubuntu-vg']]);
+  scope.stop();
+  calls.volumes.mockRejectedValueOnce(new Error('no table'));
+  const without = setup(); await settle();
+  expect(without.visibleRows.value.map(row => [row.node.id, row.node.title])).toEqual([['part:1', null]]);
+  expect(calls.error).not.toHaveBeenCalled();
 });
 it('reads only the first page of a huge directory and lets the backend drop deleted entries', async () => {
   const items = [entry('dir:a'), entry('dir:b'), ...Array.from({ length: 498 }, (_, index) => entry(`file:${index}`, 'file'))];

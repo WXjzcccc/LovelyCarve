@@ -26,9 +26,10 @@ pub fn with_shell_directory<T>(directory: Option<&str>, parse: impl FnOnce() -> 
 }
 
 /// A location in the workspace: `/` (every evidence item), `/<alias>` (the
-/// evidence root, which lists its partitions and volumes) or
-/// `/<alias>/<path>`. The segment after the alias may be a root node ID
-/// (`part:0`); `/<alias>/@<node id>` names any node by its ID.
+/// evidence root, which lists its volumes) or
+/// `/<alias>/<path>`. The segment after the alias is a volume's name
+/// (`p0`), or below a logical source's root the first name of a path;
+/// `/<alias>/@<node id>` names any node by its ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Address(String);

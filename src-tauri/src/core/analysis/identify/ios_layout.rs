@@ -15,7 +15,7 @@ use std::{io::Cursor, sync::Arc};
 
 use super::{
     os_detect::{DetectedOs, OsFamily, OsFingerprint},
-    os_detect_adapters::{apfs_roots, Fingerprint, MAX_NESTED_SYSTEM_ROOTS},
+    os_detect_adapters::{Fingerprint, MAX_NESTED_SYSTEM_ROOTS},
     systems::SystemMount,
 };
 use crate::core::{
@@ -189,13 +189,14 @@ fn mount_keychain(dump: Option<&Place>, mounts: &mut Vec<SystemMount>) {
 /// The data volumes on the volume of `entry`: below its root or, where systems
 /// may lie one level down, below a directory of it.
 fn data_volumes(image: &Arc<EvidenceSession>, entry: &FsEntry) -> Vec<DataVolume> {
+    // An APFS container holds no files of its own: each of its volumes is an
+    // entry of its own.
+    if entry.kind == PartitionKind::ApfsContainer && entry.volume_key.starts_with("part:") {
+        return Vec::new();
+    }
     let listed = directory_root(image, &entry.volume_key).and_then(|root| {
-        let children = if entry.kind == PartitionKind::ApfsContainer {
-            apfs_roots(image, &root)
-        } else {
-            fs_tree::children_for_image(image, &root)
-        };
-        Ok((root, children?))
+        let children = fs_tree::children_for_image(image, &root)?;
+        Ok((root, children))
     });
     let (root, children) = match listed {
         Ok(listed) => listed,
@@ -204,18 +205,15 @@ fn data_volumes(image: &Arc<EvidenceSession>, entry: &FsEntry) -> Vec<DataVolume
             return Vec::new();
         }
     };
-    let container = entry.kind == PartitionKind::ApfsContainer;
-    if !container {
-        let place = Place {
-            node: root,
-            path: String::new(),
-        };
-        if let Some(volume) = data_volume(image, entry, place, &children) {
-            return vec![volume];
-        }
-        if entry.volume_key != ROOT_VOLUME_KEY {
-            return Vec::new();
-        }
+    let place = Place {
+        node: root,
+        path: String::new(),
+    };
+    if let Some(volume) = data_volume(image, entry, place, &children) {
+        return vec![volume];
+    }
+    if entry.volume_key != ROOT_VOLUME_KEY {
+        return Vec::new();
     }
     children
         .into_iter()

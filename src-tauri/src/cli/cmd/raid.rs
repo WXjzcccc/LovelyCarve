@@ -102,8 +102,8 @@ pub enum VssCommand {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VssList {
-    /// Evidence (`/<alias>`) or an NTFS partition within it (`/<alias>/part:N`).
-    #[arg(help = "检材（/<别名>）或其中的 NTFS 分区（/<别名>/part:N）")]
+    /// Evidence (`/<alias>`) or an NTFS partition within it (`/<alias>/pN`).
+    #[arg(help = "检材（/<别名>）或其中的 NTFS 分区（/<别名>/pN）")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
 }
@@ -111,8 +111,8 @@ pub struct VssList {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VssOpen {
-    /// NTFS partition (`/<alias>/part:N`).
-    #[arg(help = "NTFS 分区（/<别名>/part:N）")]
+    /// NTFS partition (`/<alias>/pN`).
+    #[arg(help = "NTFS 分区（/<别名>/pN）")]
     #[arg(value_parser = parse_address, value_name = "分区")]
     pub path: Address,
     /// Shadow copy index from `vss ls`.
@@ -255,7 +255,7 @@ pub async fn vss(exec: &Exec, args: VssArgs) -> Result<Output, CliError> {
                 }
                 let mut value = serde_json::to_value(crate::cli::wire::Camel(&volume))?;
                 value["path"] = json!(format!(
-                    "/{}/part:{}",
+                    "/{}/p{}",
                     target.evidence.alias, volume.partition_id
                 ));
                 items.push(value);
@@ -268,7 +268,7 @@ pub async fn vss(exec: &Exec, args: VssArgs) -> Result<Output, CliError> {
                 .location
                 .first()
                 .and_then(|(_, id)| super::crypto::partition_number(id))
-                .ok_or_else(|| CliError::new("usage", "需要 NTFS 分区：/<别名>/part:N"))?;
+                .ok_or_else(|| CliError::new("usage", "需要 NTFS 分区：/<别名>/pN"))?;
             let info = crate::commands::evidence::shadow_copy::shadow_copy_open(
                 exec.state(),
                 target.image_id().clone(),

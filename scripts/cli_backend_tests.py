@@ -105,8 +105,8 @@ def test_backend(cli, root):
             assert [(item["alias"], item["loaded"]) for item in status["evidence"]] == [("ev", True)], status
         # So do the shell and a batch, and a command run from inside the case
         # directory or with LOVELYCARVE_CASE.
-        shell = cli.run(*scope, "shell", stdin="cd /ev/folder:/sub\npwd\nstat report.bin\nexit\n")
-        assert shell.stdout.startswith("/ev/folder:/sub\n") and "report.bin" in shell.stdout, shell.stdout
+        shell = cli.run(*scope, "shell", stdin="cd /ev/sub\npwd\nstat report.bin\nexit\n")
+        assert shell.stdout.startswith("/ev/sub\n") and "report.bin" in shell.stdout, shell.stdout
         rows = cli.results([{"id": "status", "argv": ["case", "status"]}], *scope)
         assert rows["status"]["process"]["pid"] == pid, rows
         inside = Cli(cli.executable, case, cli.environment)
@@ -115,31 +115,31 @@ def test_backend(cli, root):
         assert cli.json("case", "status", env=implicit)["process"]["pid"] == pid
 
         # Byte results stream through the backend unchanged.
-        assert cli.run(*scope, "cat", "/ev/folder:/sub/report.bin", binary=True).stdout == content
-        assert cli.run(*scope, "cat", "/ev/folder:/large.txt", binary=True).stdout == large
-        assert cli.run(*scope, "cat", "/ev/folder:/large.txt", "--offset", "8388606", "--length", "6",
+        assert cli.run(*scope, "cat", "/ev/sub/report.bin", binary=True).stdout == content
+        assert cli.run(*scope, "cat", "/ev/large.txt", binary=True).stdout == large
+        assert cli.run(*scope, "cat", "/ev/large.txt", "--offset", "8388606", "--length", "6",
                        binary=True).stdout == large[8388606:8388612]
-        page = cli.json(*scope, "text", "/ev/folder:/large.txt", "--offset", "8388600", "--max-bytes", "64")
+        page = cli.json(*scope, "text", "/ev/large.txt", "--offset", "8388600", "--max-bytes", "64")
         assert page["text"] == large[8388600:8388664].decode(), page["text"]
         # A failed command or a refused one leaves the backend serving.
-        cli.run(*scope, "stat", "/ev/folder:/missing", expected=1)
+        cli.run(*scope, "stat", "/ev/missing", expected=1)
         assert "Aborted." in cli.run(*scope, "evidence", "rm", "ev", expected=1).stderr
         assert [item["name"] for item in cli.json(*scope, "evidence", "ls")["items"]] == ["ev"]
 
         # What lives only as long as a process lives in the backend: a volume
         # unlocked by one client is readable by the next.
         cli.run(*scope, "evidence", "add", ENCRYPTED / "luks1.img", "--as", "lk")
-        unlocked = cli.json(*scope, "unlock", "/lk/unsupported:0", "--password", "@" + str(password))
-        assert unlocked["path"] == "/lk/part:0", unlocked
+        unlocked = cli.json(*scope, "unlock", "/lk/p0", "--password", "@" + str(password))
+        assert unlocked["path"] == "/lk/p0", unlocked
         hello = b"LovelyCarve encrypted evidence fixture.\n"
-        assert cli.run(*scope, "cat", "/lk/part:0/HELLO.TXT", binary=True).stdout == hello
+        assert cli.run(*scope, "cat", "/lk/p0/HELLO.TXT", binary=True).stdout == hello
         assert "lovelycarve-test" not in json.dumps(unlocked)
         # So is an array assembled from member evidence.
         cli.run(*scope, "evidence", "add", ENCRYPTED / "plain.img", "--as", "member")
         assembled = cli.json(*scope, "raid", "assemble", "--members", "member", "--level", "1", "--as", "md")
         assert assembled["path"] == "/md", assembled
         assert cli.json(*scope, "ls", "/md")["total"] >= 1
-        assert "HELLO.TXT" in cli.run(*scope, "ls", "/md/part:0").stdout
+        assert "HELLO.TXT" in cli.run(*scope, "ls", "/md/p0").stdout
         # Detection is scoped to the members named, never to derived evidence.
         scoped = cli.json(*scope, "raid", "detect", "--member", "member")
         member_id = next(item["imageId"] for item in cli.json(*scope, "evidence", "ls")["items"] if item["name"] == "member")
@@ -188,7 +188,7 @@ def test_backend(cli, root):
         assert recovered["pid"] != pid and recovered["openEvidence"] == 0, recovered
         # Case evidence is still there; process state (the unlock, the array) is not.
         assert {item["name"] for item in cli.json(*scope, "evidence", "ls")["items"]} == {"ev", "lk", "member"}
-        cli.run(*scope, "cat", "/lk/part:0/HELLO.TXT", expected=1)
+        cli.run(*scope, "cat", "/lk/p0/HELLO.TXT", expected=1)
     finally:
         for directory in (case, other):
             if (directory / "case.db").exists():
@@ -298,8 +298,8 @@ def test_interrupted_client(cli, root):
         cli.run(*scope, "evidence", "add", large, "--as", "large", "--wait", timeout=120)
         output = root / "interrupted export"
         output.mkdir()
-        for kind, argv in (("fileHash", ("hash", "/large/folder:/hash.bin", "--algo", "sm3")),
-                           ("fileExport", ("export", "/large/folder:/export.bin", "-o", output / "export.bin"))):
+        for kind, argv in (("fileHash", ("hash", "/large/hash.bin", "--algo", "sm3")),
+                           ("fileExport", ("export", "/large/export.bin", "-o", output / "export.bin"))):
             interrupt_running(cli, scope, kind, *argv)
             # `tasks wait` returns once no task runs, and the read's worker holds
             # its task until the read stops.
@@ -317,7 +317,7 @@ def test_interrupted_client(cli, root):
             raise
     # Without a backend, Ctrl+Break cancels the read as well instead of waiting
     # for the runtime's 10 s shutdown.
-    _, exited = interrupt_running(cli, ("--image", large), "fileHash", "hash", "/large/folder:/hash.bin",
+    _, exited = interrupt_running(cli, ("--image", large), "fileHash", "hash", "/large/hash.bin",
                                   "--algo", "sm3")
     assert exited < 5, f"the interrupted one-shot hash took {exited:.1f} s to exit"
     return True

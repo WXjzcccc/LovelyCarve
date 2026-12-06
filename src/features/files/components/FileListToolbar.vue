@@ -18,11 +18,11 @@
         :disabled="loading && i !== stack.length - 1"
         :title="i === stack.length - 1
           ? tr('点击复制完整路径：{0}', { 0: currentDirectoryPath })
-          : tr('转到 {0}', { 0: frame.name })"
+          : tr('转到 {0}', { 0: frameLabel(frame, i) })"
         @click="i === stack.length - 1 ? emit('copyPath') : emit('goTo', i)"
       >
         <HardDrive v-if="i === 0" :size="14" class="crumb-root-icon" aria-hidden="true" />
-        <span v-if="i > 0 || frame.name !== '/'" class="crumb-label">{{ frame.name }}</span>
+        <span v-if="i > 0 || frame.name !== '/'" class="crumb-label">{{ frameLabel(frame, i) }}</span>
         <span v-else-if="stack.length === 1" class="crumb-label">{{ tr("根目录") }}</span>
         <span v-else class="sr-only">{{ frame.name }}</span>
         <Copy v-if="i === stack.length - 1" :size="12" class="crumb-copy" aria-hidden="true" />
@@ -62,6 +62,7 @@ import { tr } from '../../../composables/useLocale';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { PanelBottom, PanelLeft, PanelRight, ArrowUp, ChevronRight, HardDrive, Copy, Search, X, RefreshCw } from 'lucide-vue-next';
 import type { FileNavigationFrame } from '../model/navigation';
+import { rootEntryLabel } from '../../../lib/models/volumeNames';
 import type { FilePreviewPlacement } from '../../preview/components/FilePreviewDock.vue';
 
 const props = defineProps<{
@@ -71,6 +72,8 @@ const props = defineProps<{
 const previewLabel = computed(() => props.previewDetached ? tr('显示独立预览')
   : props.previewPlacement === 'bottom' ? tr('下方预览') : tr('右侧预览'));
 const treeVisible = defineModel<boolean>('treeVisible', { required: true });
+/** The entry right below the evidence root by its interface name (分区 N), the others by their own. */
+const frameLabel = (frame: FileNavigationFrame, index: number) => (index === 1 ? rootEntryLabel(frame, tr) : frame.name);
 const searchKeyword = defineModel<string>('searchKeyword', { required: true });
 const emit = defineEmits<{
   goUp: []; goTo: [index: number]; copyPath: []; searchInput: []; clearSearch: [];

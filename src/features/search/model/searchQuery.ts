@@ -1,5 +1,6 @@
 import { joinList, sourceText, type Translator } from '../../../i18n/translate';
 import type { NodeId } from '../../../lib/ipc/ids';
+import { isIndexedVolumeRoot } from '../../../lib/models/volumeNames';
 import type {
   GlobalSearchHistoryEntry,
   GlobalSearchOptions,
@@ -64,13 +65,14 @@ export function defaultScope(): QueryScope {
 }
 
 /**
- * The scope of a search limited to some nodes, without file conditions: their partitions when
- * every one is a partition (`part:N`), else the nodes themselves, each once.
+ * The scope of a search limited to some nodes, without file conditions: their volumes when every
+ * one is the root of a volume with an index of its own (`part:N`, `lvm:N:M`, `apfs:part:N:I:`),
+ * else the nodes themselves, each once.
  */
 export function scopeOfNodes(items: readonly TreeScopeItem[]): QueryScope {
   const scope = defaultScope();
   const unique = items.filter((item, index) => items.findIndex(other => other.nodeId === item.nodeId) === index);
-  if (unique.length && unique.every(item => /^part:\d+$/.test(item.nodeId))) {
+  if (unique.length && unique.every(item => isIndexedVolumeRoot(item.nodeId))) {
     scope.mode = 'partitions';
     scope.partitions = unique.map(item => item.nodeId);
   } else if (unique.length) {

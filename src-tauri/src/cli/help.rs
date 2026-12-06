@@ -62,9 +62,9 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ("", &[
         ("case new D:\\cases\\nas --name nas --open", "建案并启动案件后台进程"),
         ("-C D:\\cases\\nas evidence add D:\\ev\\nas.E01 --as nas --wait", "登记检材并等待卷索引"),
-        ("-C D:\\cases\\nas volumes", "分区、文件系统、加密与索引状态"),
-        ("-C D:\\cases\\nas ls /nas/part:0/etc", "列出目录"),
-        ("--image D:\\ev\\disk.E01 cat /disk/part:0/etc/passwd", "不建案件，读取一个文件"),
+        ("-C D:\\cases\\nas volumes", "卷：文件系统、挂载、所在容器、加密与索引状态"),
+        ("-C D:\\cases\\nas ls /nas/p0/etc", "列出目录"),
+        ("--image D:\\ev\\disk.E01 cat /disk/p0/etc/passwd", "不建案件，读取一个文件"),
     ]),
     ("case new", &[("case new D:\\cases\\nas --name \"NAS 取证\" --examiner 张三 --open", "建案并启动后台进程")]),
     ("case open", &[("case open D:\\cases\\nas", "启动后台进程；在案件目录中运行可省略目录")]),
@@ -75,42 +75,42 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ]),
     ("ls", &[
         ("ls /", "列出检材"),
-        ("ls /nas", "列出检材的分区与卷"),
-        ("ls -l /nas/part:0/Users --sort modified --desc", "按修改时间倒序，显示节点 ID"),
+        ("ls /nas", "列出检材的卷 p0、p1…"),
+        ("ls -l /nas/p0/Users --sort modified --desc", "按修改时间倒序，显示节点 ID"),
         ("ls /nas/@ntfs:part:0:1234", "按节点 ID 列目录（重名、已删除条目）"),
-        ("ls /nas/part:0/Users --jq \".items[] | select(.size >= 104857600) | .path\"", "100 MiB 以上文件的路径"),
+        ("ls /nas/p0/Users --jq \".items[] | select(.size >= 104857600) | .path\"", "100 MiB 以上文件的路径"),
     ]),
     ("cat", &[
-        ("cat /nas/part:0/Windows/System32/config/SAM > SAM", "保存原始字节"),
-        ("cat /nas/part:0/a.zip --member docs/readme.txt", "读取 ZIP 成员"),
+        ("cat /nas/p0/Windows/System32/config/SAM > SAM", "保存原始字节"),
+        ("cat /nas/p0/a.zip --member docs/readme.txt", "读取 ZIP 成员"),
     ]),
-    ("text", &[("text /nas/part:0/etc/passwd", "自动识别编码并输出文本")]),
-    ("hash", &[("hash /nas/part:0/a.doc /nas/part:0/b.pdf --algo md5,sha256", "多个文件的哈希")]),
+    ("text", &[("text /nas/p0/etc/passwd", "自动识别编码并输出文本")]),
+    ("hash", &[("hash /nas/p0/a.doc /nas/p0/b.pdf --algo md5,sha256", "多个文件的哈希")]),
     ("export", &[
-        ("export /nas/part:0/Users/alice -o D:\\out\\alice", "导出目录树"),
-        ("export /nas/part:0/a.txt /nas/part:0/b.txt -o D:\\out\\picked", "导出选中的多个文件到新目录"),
+        ("export /nas/p0/Users/alice -o D:\\out\\alice", "导出目录树"),
+        ("export /nas/p0/a.txt /nas/p0/b.txt -o D:\\out\\picked", "导出选中的多个文件到新目录"),
     ]),
     ("find", &[
-        ("find \"auth.log*\" --under /nas/part:0/var/log", "按文件名查找（卷索引）"),
+        ("find \"auth.log*\" --under /nas/p0/var/log", "按文件名查找（卷索引）"),
         ("find \"*.db\" --type file --min-size 1M", "全部检材中 1 MiB 以上的 .db 文件"),
     ]),
     ("grep", &[
-        ("grep -i password /nas/part:0/home", "在子树中搜索关键词"),
+        ("grep -i password /nas/p0/home", "在子树中搜索关键词"),
         ("grep -E \"1[3-9][0-9]{9}\" /nas", "正则搜索整份检材"),
     ]),
     ("sqlite query", &[(
-        "sqlite query /nas/part:0/data/msg.db \"SELECT chat_id, COUNT(*) FROM messages WHERE sent_at >= ?1 GROUP BY chat_id ORDER BY chat_id\" --param 2026-08-01",
+        "sqlite query /nas/p0/data/msg.db \"SELECT chat_id, COUNT(*) FROM messages WHERE sent_at >= ?1 GROUP BY chat_id ORDER BY chat_id\" --param 2026-08-01",
         "只读查询，绑定参数",
     )]),
     ("unlock", &[
-        ("unlock /nas/part:2 --recovery-password @key.txt", "BitLocker 恢复密码解锁"),
+        ("unlock /nas/p2 --recovery-password @key.txt", "BitLocker 恢复密码解锁"),
         ("unlock /vc --scheme veracrypt --password", "VeraCrypt 容器，在终端中输入密码"),
     ]),
     ("raid detect", &[("raid detect", "识别并组装 mdadm / LVM；结果作为新检材出现")]),
     ("carve start", &[("carve start --scope unallocated --types jpeg,png,pdf --fs ntfs", "雕刻未分配空间并恢复 NTFS 记录")]),
     ("analyze run", &[
         (
-            "analyze run org.lovelycarve.linuxinfo --target linux@part:2 --wait",
+            "analyze run org.lovelycarve.linuxinfo --target /nas/p2 --wait",
             "在识别出的 Linux 系统上运行插件的全部分析器，等它们结束",
         ),
         (
@@ -127,7 +127,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         "把一种记录导出到新文件",
     )]),
     ("index export", &[(
-        "index export /nas/part:0 -o D:\\out\\part0.jsonl",
+        "index export /nas/p0 -o D:\\out\\p0.jsonl",
         "把卷索引的每一行写到新文件",
     )]),
     ("batch", &[("batch --jobs 4 < requests.jsonl", "逐行执行 {\"id\":…,\"argv\":[…]} 请求")]),
@@ -200,7 +200,7 @@ pub fn splash() {
         output::headline(),
         String::new(),
         "LovelyCarve 取证命令行：打开检材、浏览与解析文件、搜索、恢复与导出。".to_owned(),
-        "检材内的路径都从工作区根开始：/<检材别名>/<分区或卷>/<路径>。".to_owned(),
+        "检材内的路径都从工作区根开始：/<检材别名>/p<N>/<路径>，p<N> 是检材的第 N 个卷（从 0 起，volumes 列出）。".to_owned(),
         String::new(),
         output::bold("开始使用："),
         example_line("case new <案件目录> --open", "建案并启动案件后台进程"),
@@ -402,7 +402,7 @@ pub fn render(path: &[String]) -> String {
     usage.push("[选项]".to_owned());
     blocks.push(format!("{}{}", output::bold("用法："), usage.join(" ")));
     let description = if path.is_empty() {
-        "LovelyCarve 取证命令行。检材内的路径从工作区根开始：/<检材别名>/<分区或卷>/<路径>；\
+        "LovelyCarve 取证命令行。检材内的路径从工作区根开始：/<检材别名>/p<N>/<路径>；\
          --json 输出 JSON，-C <案件目录> 指定案件。"
             .to_owned()
     } else {

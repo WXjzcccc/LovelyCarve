@@ -2,7 +2,7 @@
 
 `lovelycarve-cli` 是独立的取证命令行工具：不链接 Tauri、WebView 或任何桌面窗口运行时，自行初始化后端状态，直接调用与桌面端相同的解析器、案件库、插件和任务调度。
 
-- 检材内的位置写成**地址**：`/` 列出检材，`/<别名>` 列出一份检材的分区与卷，`/<别名>/<卷>/<路径>` 指向文件，`/<别名>/@<节点 ID>` 按 ID 指向任意节点。
+- 检材内的位置写成**地址**：`/` 列出检材，`/<别名>` 列出一份检材平铺编号的卷，`/<别名>/p<N>/<路径>` 指向第 N 个卷里的文件，`/<别名>/@<节点 ID>` 按 ID 指向任意节点。
 - 读取检材内容用熟悉的动词：`ls`、`tree`、`stat`、`cat`、`text`、`strings`、`hash`、`find`、`grep`、`export`；其余命令是「名词 动词」：`case new`、`evidence add`、`unlock`、`carve start`、`results rows`。
 - 结果默认是给人看的文本；加 `--json` 输出 JSON，供脚本和编码代理使用。
 - 案件是工作区。`case open` 为案件启动一个**后台进程**，之后指向该案件的命令都在其中执行，复用已打开的检材、解锁与组装结果；没有后台进程时每条命令自己打开检材。
@@ -32,19 +32,19 @@ CLI 构建不启用 Cargo 的 `desktop` 特性，不包含 Tauri、WebView2 或 
 lovelycarve-cli case new "D:\cases\nas" --name "NAS 检验" --open
 lovelycarve-cli -C "D:\cases\nas" evidence add "D:\evidence\nas.E01" --as nas --wait
 lovelycarve-cli -C "D:\cases\nas" volumes
-lovelycarve-cli -C "D:\cases\nas" ls /nas/part:0/etc
-lovelycarve-cli -C "D:\cases\nas" text /nas/part:0/etc/os-release
-lovelycarve-cli -C "D:\cases\nas" hash /nas/part:0/etc/shadow --algo sha256
-lovelycarve-cli -C "D:\cases\nas" export /nas/part:0/home/alice -o "D:\output\alice"
+lovelycarve-cli -C "D:\cases\nas" ls /nas/p1/etc
+lovelycarve-cli -C "D:\cases\nas" text /nas/p1/etc/os-release
+lovelycarve-cli -C "D:\cases\nas" hash /nas/p1/etc/shadow --algo sha256
+lovelycarve-cli -C "D:\cases\nas" export /nas/p1/home/alice -o "D:\output\alice"
 lovelycarve-cli -C "D:\cases\nas" case close
 ```
 
-`--open` 启动案件后台进程，后面每条带 `-C` 的命令都在其中执行，不再重复打开 E01。`evidence add --wait` 等待卷索引建好并报告各卷状态。命令在案件目录内运行时可省略 `-C`。
+`--open` 启动案件后台进程，后面每条带 `-C` 的命令都在其中执行，不再重复打开 E01。`evidence add --wait` 等待卷索引建好并报告各卷状态。`volumes` 列出卷表，`p1` 换成其中的卷。命令在案件目录内运行时可省略 `-C`。
 
 只读一个文件、不需要保存任何结果时，可以不建案件：
 
 ```powershell
-lovelycarve-cli --image "D:\evidence\disk.E01" cat /disk/part:0/Windows/System32/config/SAM > SAM
+lovelycarve-cli --image "D:\evidence\disk.E01" cat /disk/p2/Windows/System32/config/SAM > SAM
 ```
 
 `lovelycarve-cli` 不带参数时给出入门提示，`--help` 列出全部命令，`<命令> --help` 显示一条命令的参数、默认值与示例，`schema <命令>` 以 JSON 描述同样的内容。
@@ -64,11 +64,14 @@ lovelycarve-cli --image "D:\evidence\disk.E01" cat /disk/part:0/Windows/System32
 
 ## 地址
 
-- `/` 列出检材；`/<别名>` 列出一份检材的分区与卷；`/<别名>/<卷>/<路径>` 指向卷内的文件或目录，例如 `/nas/part:0/etc/passwd`。
-- 卷这一段写根目录条目的 ID：分区 `part:0`、LVM 逻辑卷 `lvm:0:1`、尚不可读的分区（如锁定的 BitLocker、LUKS 或 FileVault 卷）`unsupported:0`，也可写作 `part:0`；目录与归档检材只有一个根条目，如 `/<别名>/folder:`、`/<别名>/tar:`。这一段也接受该条目的名称，但 ID 稳定、只含 ASCII，不受卷名中的空格、括号、`·` 或重名影响。卷入口名称只保留字母、数字、中文、`.`、`-`、`_`，其余分隔符合并为 `_`（`ext4 (md · host:0)` → `ext4_md_host_0`），转换后重名的卷须用 ID。
-- 卷以下的各级按实际文件名解析，支持 `.` 与 `..`。名称优先精确匹配；没有精确命中时，NTFS、FAT/exFAT、HFS+ 与不区分大小写的 APFS 卷接受唯一的忽略大小写匹配，多个候选报歧义；其他文件系统保持精确匹配。合成节点使用中文名，如 `分区0`、`$未分配簇`、`未使用空间1`，以列表为准。
-- `/<别名>/@<节点 ID>` 按结果返回的 `id` 指向节点，用于同名文件、已删除条目、命名流和未分配空间；`ls -l` 显示 ID。ID 精确指向该节点，不跟随符号链接。不要按名称拼接 ID。
-- 每个列出的条目都带有可直接使用的 `path`。路径解析不到时以 `notFound` 失败，并写明所在目录和找不到的名称。
+- `/` 列出检材；`/<别名>` 列出一份检材的卷，再加上分区间隙与 Docker 容器；`/<别名>/p<N>/<路径>` 指向第 N 个卷内的文件或目录，例如 `/nas/p1/etc/passwd`。
+- 检材下的卷平铺编号，从 0 起，`volumes` 列出整张卷表。分区表的每个表项按分区号编号，包括不能浏览的引导分区、交换分区、未解锁的加密分区和阵列成员：`p2` 就是分区 2，没有分区表、整盘是一个文件系统时是 `p0`。容器里的卷——LVM 逻辑卷、APFS 卷、APFS 快照——接在最大的分区号之后，按容器的顺序编号；物理卷或 APFS 容器所在的分区保留自己的编号，列出时只有未分配区段，往下写路径时报错并给出它包含的卷。编号给出后不再变动：有案件时容器内各卷的编号保存在案件里，每个进程看到同一个编号；解锁后出现的卷取下一个空号。
+- 卷这一段也接受 `P3`、`分区3` 与 `分区 3`，输出一律印 `p3`。分区间隙写作 `gap0`、`gap1`（按偏移排序），识别出的 Docker 容器在 `/<别名>/docker` 下。节点 ID（`part:2`、`lvm:2:0`、`unsupported:0`）、卷组与逻辑卷的名称、设备名（`/dev/mapper/…`、`/dev/sda2`）和盘符都不是卷名，写成卷时报错并给出对应的 `p<N>`。
+- 目录、归档、AD1 与备份类检材没有卷这一层，文件直接写在别名下，例如 `/formats/NTFS.md`。
+- 卷以下的各级按实际文件名解析，支持 `.` 与 `..`。名称优先精确匹配；没有精确命中时，NTFS、FAT/exFAT、HFS+ 与不区分大小写的 APFS 卷接受唯一的忽略大小写匹配，多个候选报歧义；其他文件系统保持精确匹配。合成节点的名称以列表为准，如 `$未分配簇`。
+- `/<别名>/@<节点 ID>` 按结果返回的 `id` 指向节点，用于同名文件、已删除条目、命名流和未分配空间；`ls -l` 显示 ID。ID 精确指向该节点，不跟随符号链接，后面不能再接路径。不要按名称拼接 ID。
+- 每条结果给出的 `path`（分析记录的来源给 `address`）都由卷表生成，可直接使用；列表中每个条目的 `path` 是所在目录的地址加 `/` 加它的 `name`。路径解析不到时以 `notFound` 失败，消息写明所在目录与找不到的名称，并给出改对所需的信息，`--json` 的 `details` 中是同样的字段：`volumes`（卷表：地址、类型、挂载与卷名）、`suggested`（这一段所指的卷）、`similar`（目录里相近的名称，至多 10 个）、`elsewhere`（同一路径存在于别的卷）、`mounted`（路径经过的目录是系统的挂载点时，挂在那里的卷上的地址）与 `holds`（容器包含的卷）。
+- 两种成功的列表容易读成"没有内容"，结果另有标注：列出系统的挂载点（它在所在卷里是空目录）时带 `mountedHere`，为挂在那里的卷的地址；列出物理卷或 APFS 容器所在的分区时带 `holds`，为它包含的卷。文本输出在列表之后各用一行写明。
 - 别名默认取文件名到第一个点为止的部分（`nps-2010-emails.E01` → `nps-2010-emails`），也可用 `evidence add --as` 指定；案件检材的别名保存在案件中，每个进程看到同一个地址。派生的检材（解锁的容器、组装的阵列、卷影副本）由命令起别名，或用 `--as` 指定。
 
 ### 符号链接
@@ -79,10 +82,10 @@ lovelycarve-cli --image "D:\evidence\disk.E01" cat /disk/part:0/Windows/System32
 
 ### Git Bash / MSYS2
 
-Git Bash 和 MSYS2 启动 Windows 程序时，会把以 `/` 开头的参数改写成主机路径，加引号也一样：`/nas/etc` 变成 `C:/Program Files/Git/nas/etc`；含 `:/` 的地址（如 `/ev/folder:/a.txt`）被当成路径列表，变成以 `;` 分隔的两个主机路径。CLI 识别出改写到 MSYS 安装目录（含 `usr/bin/msys-2.0.dll`）下的这两种形式时还原为原来的地址；无法还原的（例如改写到 `/c` 等挂载目录）报错说明原因。`grep` 的模式等其他以 `/` 开头的参数不会还原，需在这次调用前加 `MSYS2_ARG_CONV_EXCL='*'`（Git Bash 也可用 `MSYS_NO_PATHCONV=1`）：
+Git Bash 和 MSYS2 启动 Windows 程序时，会把以 `/` 开头的参数改写成主机路径，加引号也一样：`/nas/p1/etc` 变成 `C:/Program Files/Git/nas/p1/etc`；含 `:/` 的参数被当成路径列表，变成以 `;` 分隔的两个主机路径。CLI 识别出改写到 MSYS 安装目录（含 `usr/bin/msys-2.0.dll`）下的这两种形式时还原为原来的地址；无法还原的（例如改写到 `/c` 等挂载目录）报错说明原因。`grep` 的模式等其他以 `/` 开头的参数不会还原，需在这次调用前加 `MSYS2_ARG_CONV_EXCL='*'`（Git Bash 也可用 `MSYS_NO_PATHCONV=1`）：
 
 ```sh
-MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/part:0
+MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/p1
 ```
 
 ## 案件与后台进程
@@ -103,7 +106,7 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 | `evidence ls` / `evidence show [别名]` | 检材与别名 / 一份检材的格式、大小、逻辑扇区大小（`sectorSize`，分区表的扇区号以它为单位）、分区数（`partitionCount`）、分区表（起止扇区、GUID）与采集元数据 |
 | `evidence close <别名>` | 在当前进程中关闭检材（不改动案件），同时关闭由它派生的检材 |
 | `evidence rm <别名>` | 从案件中移除检材及其卷索引、搜索与分析结果；先确认 |
-| `volumes [别名]` | 分区与卷：文件系统、加密状态与索引状态 |
+| `volumes [别名]` | 卷表：每个卷的地址 `path`、类型 `kind`、卷名 `title`、文件系统的卷标与 UUID（`label`、`uuid`）、识别出的系统把它挂在哪里（`mounts`）、所在容器 `in`、容器包含的卷 `holds`、成员设备所属的卷 `memberOf`、加密状态与索引状态；`id` 是内部卷键，只作标识 |
 | `index ls` / `index build <卷>` / `index rm <卷>` | 卷索引的列表 / 构建（后台运行）/ 删除 |
 | `index export <卷> -o <文件>` | 把卷索引的每一行导出为 JSONL |
 
@@ -117,17 +120,17 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 
 后台进程意外结束（崩溃、被结束、主机重启）时，记录它的文件锁随之释放：下一条命令清理残留记录并以 `caseBackendExited` 失败一次，之后的命令各自运行，直到再次 `case open`。解锁、组装、扫描和挂载属于旧进程，需要重新建立。后台进程只监听本机回环地址，用私有随机凭据认证，`case status` 不显示凭据；连接记录与日志在用户数据目录的 `cli-backends/`。环境变量 `LOVELYCARVE_DATA_DIR` 给 CLI 指定另一个用户数据目录（案件列表、后台进程记录与安装的插件），`just test-cli` 用它避开用户自己的案件列表；桌面端不读取它。主机路径在输入命令处解析为绝对路径，再交给后台进程。
 
-**检材与卷索引。** 有案件时，`evidence add` 把检材登记进案件并在后台为各卷建立索引；`--wait` 等待索引与识别任务并报告各卷状态。`volumes` 与 `index ls` 的 `state` 为 `ready` 时索引覆盖该卷；`unsaved` 同样覆盖该卷，但索引文件没能写入案件（例如磁盘已满），只保留到关闭案件为止；`partial` 表示卷里有目录读不出，索引缺少其中的内容；`stale`、`truncated` 不代表卷的当前全部内容。缺失或过期的卷用 `index build /<别名>/<卷>` 构建，再 `tasks wait` 并核对。分区的索引包含其中的逻辑卷、APFS 卷与 Btrfs 子卷，它们没有自己的索引：`index build`、`index export`、`index rm` 给出其中的地址时作用于所在分区的索引。目录与归档检材整体是一个卷，索引显示在 `/<别名>`。没有案件时索引只在本进程内使用，退出即丢弃。
+**检材与卷索引。** 有案件时，`evidence add` 把检材登记进案件并在后台为各卷建立索引；`--wait` 等待索引与识别任务并报告各卷状态。`volumes` 与 `index ls` 的 `state` 为 `ready` 时索引覆盖该卷；`unsaved` 同样覆盖该卷，但索引文件没能写入案件（例如磁盘已满），只保留到关闭案件为止；`partial` 表示卷里有目录读不出，索引缺少其中的内容；`stale`、`truncated` 不代表卷的当前全部内容。缺失或过期的卷用 `index build /<别名>/p<N>` 构建，再 `tasks wait` 并核对。索引以卷为单位：逻辑卷与 APFS 卷各有自己的索引，物理卷与 APFS 容器所在的分区没有索引，Btrfs 子卷在所在卷的索引里；`index build`、`index export`、`index rm` 给出卷内的地址时作用于该卷的索引。目录与归档检材整体是一个卷，索引显示在 `/<别名>`。没有案件时索引只在本进程内使用，退出即丢弃。
 
 **读不出的目录。** 卷里有未删除的目录读不出时，遍历继续，索引、查找、导出等结果缺少该目录中的内容，并用 `unreadableDirs` 给出每个目录的地址 `path` 与读取错误 `error`（最多 20 个），`unreadableDirCount` 给出总数；只算命令范围内的目录，全部读得出时没有这两个字段。`volumes`、`index ls`、`case status` 与 `timeline status` 只列出它们，其余命令以 2 退出。打开这样的目录会重新读取：仍读不出时报告读取错误，源镜像缺失时报告建立索引时的错误。目录自己的 NTFS 文件记录读不出时没有路径，地址写成 `/<别名>/@ntfs:…:<记录号>`。插件分析碰到的记为运行的告警（`DIRECTORY_UNREADABLE`，见[插件与分析结果](#插件与分析结果)）。
 
 **没有完整索引的卷。** `find`、`grep` 与 `timeline` 从卷索引取文件。范围内还没有索引或索引已过期的卷列在 `unindexed`（卷的地址），结果缺少其中的文件，命令以 2 退出；未解锁的加密分区与没有文件系统的分区不算。索引在条目上限处截断的卷，`grep` 与 `timeline` 同样列出，`find` 则以 `resourceLimit` 失败。`timeline status` 与 `search ls` 只列出它们。用 `index build` 构建索引后重新搜索或重建时间线。
 
-`index export /<别名>/<卷> -o <文件>` 把该卷索引的每一行写成一行 JSON：与 `ls --json` 相同的节点字段，加上读取它的地址 `path` 和列出它的节点 `listedUnder`，按索引顺序排列（目录在前，其下各行随后）。时间保持索引中的原值，不受 `--tz` 影响。输出文件必须不存在，导出完成后才出现；索引在条目上限处截断（`truncated` 为真）或缺少读不出的目录时，结果不完整（退出码 2）。
+`index export /<别名>/p<N> -o <文件>` 把该卷索引的每一行写成一行 JSON：与 `ls --json` 相同的节点字段，加上读取它的地址 `path` 和列出它的节点 `listedUnder`，按索引顺序排列（目录在前，其下各行随后）。时间保持索引中的原值，不受 `--tz` 影响。输出文件必须不存在，导出完成后才出现；索引在条目上限处截断（`truncated` 为真）或缺少读不出的目录时，结果不完整（退出码 2）。
 
 **链接。** `case link` 输出的链接按案件 uid、检材 ID 与节点 ID 指向位置，不含主机路径，例如 `lovelycarve://open?case=<案件 uid>&evidence=<检材 ID>&node=ntfs:part:0:42&offset=256&length=12`；格式与桌面端行为见使用指南的[链接](USAGE.md#链接)。`--json` 结果另给出 `path`、`nodeId`、`offset` 与 `length`。桌面端打开链接时要打开该案件，案件后台进程运行时先 `case close`。
 
-**检材内的镜像。** `evidence add --nested /<别名>/<卷>/<路径>` 通过父检材的文件系统按需读取其中的镜像文件，不复制到本机；有案件时以 `nested://<父检材 ID>/…` 路径登记，重新打开案件时先打开父检材。E01 等分段、VMDK 区段与差分父盘在同一目录中按文件名查找；直接读取的格式、暂不支持的容器和读取完整性见使用指南的[检材内的镜像](USAGE.md#检材内的镜像)。`evidence rm` 移除父检材时一并移除在其中打开的检材。
+**检材内的镜像。** `evidence add --nested /<别名>/p<N>/<路径>` 通过父检材的文件系统按需读取其中的镜像文件，不复制到本机；有案件时以 `nested://<父检材 ID>/…` 路径登记，重新打开案件时先打开父检材。E01 等分段、VMDK 区段与差分父盘在同一目录中按文件名查找；直接读取的格式、暂不支持的容器和读取完整性见使用指南的[检材内的镜像](USAGE.md#检材内的镜像)。`evidence rm` 移除父检材时一并移除在其中打开的检材。
 
 案件中原始检材缺失时（`indexOnly: true`），仍可按索引浏览已索引的目录，读取字节的命令明确报错，不会自动启动快照、哈希或平台识别。锁定的案件以 `caseLocked` 拒绝改名、添加或移除检材、手动指定平台以及构建或删除卷索引。案件检材上任务的开始与结局写入案件审计（`task.started` / `task.settled`）。
 
@@ -145,7 +148,7 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 `--jq` 可用于一次性调用，包括转发给案件后台的命令。它处理命令已经取到的结果，例如 `ls` 当前页。保留 `nextCursor` 可以继续翻页。表达式在命令执行前编译，写错时以 `usage` 失败，命令不会执行。表达式只读取当前命令的结果、只写标准输出：不提供 `halt`、`halt_error`、`debug`、`stderr`、`input`、`inputs`，不能导入模块或数据文件，jaq 也没有 `@csv`、`@tsv`。求值出错时退出码为 `1`，此前已输出的值可能只有一部分。取证完整性始终按原始结果判定，筛掉相关字段或返回空结果也会保留原命令的不完整警告与退出码 `2`。`batch` 与交互式 `shell` 拒绝 `--jq`。
 
 ```powershell
-lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select(.size >= 104857600) | {path, size}'
+lovelycarve-cli -C '<案件目录>' ls /nas/p2/Users --jq '.items[] | select(.size >= 104857600) | {path, size}'
 ```
 
 **标准错误**放进度、提示和错误：
@@ -190,7 +193,7 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 
 | 命令 | 作用 |
 | --- | --- |
-| `ls [地址] [-l] [--limit N] [--cursor 游标] [--all] [--sort 键] [--desc] [--deleted \| --no-deleted] [--ext 扩展名]` | 列目录，每页默认 200 条（1–5000）；`nextCursor` 非空时用 `--cursor` 继续，`--all` 读取全部页；`-l` 同时显示节点 ID、inode 与全部时间；排序与过滤在后端执行，目录总在文件之前。`ls /` 列出检材，`ls /<别名>` 列出分区与卷；对文件 `ls` 显示该文件 |
+| `ls [地址] [-l] [--limit N] [--cursor 游标] [--all] [--sort 键] [--desc] [--deleted \| --no-deleted] [--ext 扩展名]` | 列目录，每页默认 200 条（1–5000）；`nextCursor` 非空时用 `--cursor` 继续，`--all` 读取全部页；`-l` 同时显示节点 ID、inode 与全部时间；排序与过滤在后端执行，目录总在文件之前。`ls /` 列出检材，`ls /<别名>` 列出卷、分区间隙与 Docker 容器；对文件 `ls` 显示该文件 |
 | `tree <地址> [--depth N] [--name 文本] [--limit N]` | 递归列出目录树：深度默认 2（上限 128），`--name` 忽略大小写包含匹配，最多检查 `--limit` 个条目（默认 10000）；`truncated` 为真表示遍历提前停止 |
 | `stat <地址> [--content]` | 属性：名称、类型、大小、inode、时间、删除状态、链接目标、节点 ID 与上级地址；`--content` 加上 MIME、魔数、熵与数据运行段。卷的根目录另给出分区表项与引导扇区参数，见下文 |
 | `cat <地址> [--offset N] [--length N] [--member 成员] [--stream 流名]` | 原始字节；`--member` 读取 ZIP 成员，`--stream` 读取命名数据流 |
@@ -206,7 +209,7 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 
 浏览命令优先查询案件卷索引或本进程的临时索引，未被索引覆盖的目录（包括建立索引时读不出的）回退到实时读取。`ls`、`tree`、`stat` 按[文件时间与时区](#文件时间与时区)显示时间。
 
-**卷参数。** `stat /<别名>/part:N`（分区的根目录，锁定的分区为 `unsupported:N`）加上 `partition`：该分区的分区表项（`startLba`、`lengthLba`、`label`、`uniqueGuid`，以及这些扇区号所用的镜像扇区大小 `sectorSize`）。FAT12/16/32、exFAT 与 NTFS 卷另有 `bootSector`，参数取自读取器实际使用的那份引导扇区：`copy` 为 `primary`（主引导扇区）、`backup`（主引导扇区无效时改用的备份，`sector` 为它在卷内的扇区号：FAT32 默认 6，exFAT 为 12）或 `reconstructed`（主、备份都无效，由卷的其他结构重建）。各文件系统的字段（`filesystem` 为 `fat12` / `fat16` / `fat32` / `exfat` / `ntfs`）：
+**卷参数。** 分区的 `stat /<别名>/p<N>`（卷的根目录）加上 `partition`：该分区的分区表项（`startLba`、`lengthLba`、`label`、`uniqueGuid`，以及这些扇区号所用的镜像扇区大小 `sectorSize`）。FAT12/16/32、exFAT 与 NTFS 卷另有 `bootSector`，参数取自读取器实际使用的那份引导扇区：`copy` 为 `primary`（主引导扇区）、`backup`（主引导扇区无效时改用的备份，`sector` 为它在卷内的扇区号：FAT32 默认 6，exFAT 为 12）或 `reconstructed`（主、备份都无效，由卷的其他结构重建）。各文件系统的字段（`filesystem` 为 `fat12` / `fat16` / `fat32` / `exfat` / `ntfs`）：
 
 - FAT：`oemName`、`bytesPerSector`、`sectorsPerCluster`、`clusterSize`、`reservedSectors`、`fatCount`、`sectorsPerFat`、`rootEntryCount`（FAT12/16）、`totalSectors`、`hiddenSectors`、`mediaDescriptor`、`rootDirectoryCluster`（FAT32）、`rootDirectorySector`、`dataStartSector`、`clusterCount`、`fsInfoSector` 与 `backupBootSector`（FAT32）、`volumeSerial`、`volumeLabel`、`fileSystemType`（后三项在扩展引导记录中有记录时给出）。
 - exFAT：`bytesPerSector`、`sectorsPerCluster`、`clusterSize`、`fatCount`、`fatOffset`、`sectorsPerFat`、`clusterHeapOffset`、`clusterCount`、`rootDirectoryCluster`、`rootDirectorySector`、`totalSectors`、`partitionOffset`、`volumeSerial`、`revision`、`volumeFlags`、`percentInUse`。
@@ -221,7 +224,7 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 - 同目录的 WAL 自动读取（`sidecars` 列出用到的文件）。SQLCipher 数据库用 `--passphrase @文件` 或 `--raw-key @文件`，必要时配合 `--cipher-compat`、`--cipher-page-size`、`--kdf-iter`。
 
 ```powershell
-lovelycarve-cli -C "D:\cases\nas" sqlite query /nas/part:0/data/msgstore.db "SELECT chat_id, COUNT(*) FROM messages WHERE sent_at >= ?1 GROUP BY chat_id ORDER BY chat_id" --param 2026-08-01 --limit 25
+lovelycarve-cli -C "D:\cases\nas" sqlite query /nas/p1/data/msgstore.db "SELECT chat_id, COUNT(*) FROM messages WHERE sent_at >= ?1 GROUP BY chat_id ORDER BY chat_id" --param 2026-08-01 --limit 25
 ```
 
 `ocr <图片>` 识别文字，`qr <图片> [--expect N]` 识别二维码，需要完整构建。
@@ -231,13 +234,13 @@ lovelycarve-cli -C "D:\cases\nas" sqlite query /nas/part:0/data/msgstore.db "SEL
 **按文件名查找。** `find <通配符>` 在卷索引中按完整文件名做忽略大小写的匹配：`*`、`?`、`[abc]`、`[a-z]`、`[^abc]`；`%`、`_` 是普通字符，`[[]` 匹配字面的 `[`；不展开花括号，`**` 不表示递归目录。`--under <地址>` 限定检材、卷或目录，`--type file|dir|symlink`、`--deleted` / `--no-deleted`、`--min-size` / `--max-size` 进一步筛选；条件在分页前生效。每个卷最多返回 `--limit` 条（默认 200），`truncated` 表示有卷达到上限，用 `--offset` 继续。范围内没有索引的卷列在 `unindexed` 中并使结果不完整；一个可查的索引都没有时以 `indexUnavailable` 失败。
 
 ```powershell
-lovelycarve-cli -C "D:\cases\nas" find "auth*.log.*" --under /nas/part:0/var/log --type file
+lovelycarve-cli -C "D:\cases\nas" find "auth*.log.*" --under /nas/p1/var/log --type file
 ```
 
 **按内容搜索。** `grep <模式> [地址]` 用全局搜索查找文件内容：省略地址时搜索全部检材，地址可以是检材、卷、目录或单个文件。需要案件和可读的原始检材，命中保存在案件中。默认区分大小写并包含已删除文件：`-i` 忽略大小写，`-E` 按正则匹配（语法同 ripgrep，`^`、`$` 按行，`.` 不匹配换行），`-X` 按十六进制匹配（`50 4B 03 04`，`??` 为任意字节，`[2-6]` 跳过字节，引号内为字符串，完整写法见[使用说明](USAGE.md#全局搜索)），`--no-deleted` 排除已删除文件，`--encoding UTF-8,GBK` 限定编码（默认全部支持的编码）。`--preset <标识>`（可重复，标识由 `search presets` 列出）与 `-f <词表>` 代替模式参数，此时唯一的位置参数是地址，两者可以一起用；词表每行一个模式，行首 `re:`、`hex:`、`text:` 指定类型，其余行的类型由 `-E` / `-X` 决定，有字节序标记时按 UTF-8 或 UTF-16 读取，否则按 UTF-8、再按 GBK 读取。`-E`、`-X` 与 `--preset` 不能同时使用。`--name <通配符>`（写法同 `find`，忽略大小写）、`--min-size`、`--max-size`（如 `4096`、`64K`、`10M`）只搜索符合条件的文件。结果为 `items`（每条带 `path`、`offset`、`context` 和 `searchId`）、`total`、`truncated`、`summary` 与每份检材的 `searches`；`--limit`（默认 1000）只限制本次返回的条数。同一查询（模式、范围与选项都相同）再次搜索并完整结束后，替换案件中原来的那次搜索。
 
 ```powershell
-lovelycarve-cli -C "D:\cases\phone" grep --preset mobile-cn --preset id-card-cn /phone/part:2/data
+lovelycarve-cli -C "D:\cases\phone" grep --preset mobile-cn --preset id-card-cn /phone/p2/data
 ```
 
 | 命令 | 作用 |
@@ -275,36 +278,36 @@ lovelycarve-cli -C "D:\cases\phone" grep --preset mobile-cn --preset id-card-cn 
 | `unlock <地址> [凭据] [--scheme bitlocker\|luks\|veracrypt\|filevault\|apfs\|ios]` | 解锁，类型按分区识别，VeraCrypt（没有签名）须指定 |
 | `evidence export <别名> -o <新文件> --unlocked` | 整盘导出，已解锁的分区写成明文，其余字节保持源数据 |
 
-解锁只在进程存活期间有效，需在后台进程、`shell` 或 `batch` 中进行；解锁的卷和凭据不保存为案件检材，后台进程重启后需重新解锁。`tasks cancel <任务ID>` 可取消解锁，KDF 执行中可能延迟响应。锁定的分区列为 `unsupported:N`，也可以写 `part:N`；`volumes` 显示每个加密卷的格式与锁定状态，APFS 容器只要还有加密卷未解锁就显示为锁定。
+解锁只在进程存活期间有效，需在后台进程、`shell` 或 `batch` 中进行；解锁的卷和凭据不保存为案件检材，后台进程重启后需重新解锁。`tasks cancel <任务ID>` 可取消解锁，KDF 执行中可能延迟响应。锁定的分区在卷表里照常编号，解锁前不能浏览；`volumes` 显示每个加密卷的格式与锁定状态，APFS 容器只要还有加密卷未解锁就显示为锁定。
 
 - **BitLocker**：只给一种凭据 `--password`、`--recovery-password`、`--startup-key <.BEK>`、`--fvek`（Elephant Diffuser 另给 `--tweak`）或 `--vmk`；都不给时尝试卷内明文密钥。`--vmk-from <内存镜像>` 在内存中搜索 VMK 并逐个尝试，卷没有恢复密码保护器时也可解锁；结果的 `vmkOffset` 是生效的候选，`recoveryPassword` 是由它派生的恢复密码。原始 FVEK 没有认证，须核验解密结果；TPM / SID 保护器不支持。明文卷按卷首识别文件系统（NTFS、ReFS、FAT / exFAT 等），之后照常浏览。能力与限制见 [BitLocker](formats/BITLOCKER.md)。
-- **LUKS**：LUKS1 / LUKS2 用 `--password`，或已恢复的卷主密钥 `--master-key`（按头部摘要核验）。整份镜像的 LUKS 容器显示为 `unsupported:0`。见 [LUKS](formats/LUKS.md)。
-- **VeraCrypt / TrueCrypt**：`--scheme veracrypt`，按需给 `--pim`（卷 0–2147468，系统加密 0–65535）、`--keyfile <文件或文件夹>`（可重复；只用密钥文件时省略 `--password`）、`--prf sha512|sha256|blake2s|whirlpool|streebog|ripemd160|argon2id` 与 `--header auto|normal|hidden|backup|system`。默认 `auto` 同时尝试标准卷与隐藏卷；`backup` 读取卷内嵌的备份卷头；`system` 从磁盘第 62 扇区读取系统加密卷头，地址给被加密的分区（`/<别名>/part:N`）时明文接在该分区上，给整份检材时生成整盘明文的新检材。结果的 `veracrypt` 字段给出 PRF、迭代次数、算法、卷头与加密是否完成。VeraCrypt 卷总是整数个扇区，区域长度不是检材扇区大小整数倍时直接拒绝（`invalidInput`）；较大文件中的容器用 `--offset` / `--length` 指出它的范围。见 [VeraCrypt](formats/VERACRYPT.md)。
+- **LUKS**：LUKS1 / LUKS2 用 `--password`，或已恢复的卷主密钥 `--master-key`（按头部摘要核验）。整份镜像的 LUKS 容器是 `p0`，解锁前不能浏览。见 [LUKS](formats/LUKS.md)。
+- **VeraCrypt / TrueCrypt**：`--scheme veracrypt`，按需给 `--pim`（卷 0–2147468，系统加密 0–65535）、`--keyfile <文件或文件夹>`（可重复；只用密钥文件时省略 `--password`）、`--prf sha512|sha256|blake2s|whirlpool|streebog|ripemd160|argon2id` 与 `--header auto|normal|hidden|backup|system`。默认 `auto` 同时尝试标准卷与隐藏卷；`backup` 读取卷内嵌的备份卷头；`system` 从磁盘第 62 扇区读取系统加密卷头，地址给被加密的分区（`/<别名>/p<N>`）时明文接在该分区上，给整份检材时生成整盘明文的新检材。结果的 `veracrypt` 字段给出 PRF、迭代次数、算法、卷头与加密是否完成。VeraCrypt 卷总是整数个扇区，区域长度不是检材扇区大小整数倍时直接拒绝（`invalidInput`）；较大文件中的容器用 `--offset` / `--length` 指出它的范围。见 [VeraCrypt](formats/VERACRYPT.md)。
 - **FileVault 2**：先用 `encryption` 列出逻辑卷，再用 `--logical-volume <index>` 解锁；`--password` 也接受个人恢复密码，也可给 `--master-key`；`--plist` 指向本地 EncryptedRoot.plist(.wipekey)，`encryption` 与 `unlock` 应给同一个。多个逻辑卷须各自用 `--new-image`。见 [FileVault](formats/FILEVAULT.md)。
-- **APFS 原生软件加密**：容器分区下的每个卷列为 `APFS_<index>_<卷名>`。`encryption /<别名>/part:N` 列出各卷的 `index`、`encrypted` 和 `unlocked`，地址在某个卷内时只列该卷。`unlock /<别名>/part:N/<卷> --password @文件` 解锁该卷，`--password` 也接受个人恢复密钥；地址给容器分区时用 `--logical-volume <index>` 选卷，容器只有一个加密卷时可省略。结果的 `path` 是解锁后的卷。APFS 卷在现有检材内解锁，`--new-image`、`--offset` / `--length` 不适用，整盘导出保留 APFS 源密文。见 [APFS](formats/APFS.md#原生软件加密)。
+- **APFS 原生软件加密**：容器里的每个卷是卷表中的一个 `p<N>`，`volumes` 的 `in` 指向容器分区。`encryption /<别名>/p<N>` 给容器分区时列出各卷的 `index`、`encrypted` 和 `unlocked`，地址在某个卷内时只列该卷。`unlock /<别名>/p<N> --password @文件` 给 APFS 卷时解锁该卷，`--password` 也接受个人恢复密钥；地址给容器分区时用 `--logical-volume <index>` 选卷，容器只有一个加密卷时可省略。结果的 `path` 是解锁后的卷。APFS 卷在现有检材内解锁，`--new-image`、`--offset` / `--length` 不适用，整盘导出保留 APFS 源密文。见 [APFS](formats/APFS.md#原生软件加密)。
 - **iOS 备份**：`unlock /<别名> --password @文件`（`--scheme ios`）。见 [iOS 备份](IOS_BACKUPS.md#cli)。
 
-BitLocker、LUKS、VeraCrypt 与 FileVault 默认把明文接在源检材上：结果的 `path` 指向可读的卷（如 `/lk/part:0`），源检材 ID 不变，案件随后为它补建索引。`--new-image [--as 别名]` 改为注册一份独立的解密检材（`decrypted://…`），关闭源检材时一并关闭；`--offset` / `--length`（相对源检材的字节）选择非分区区域，总是生成独立检材。明文接在源检材上时，`evidence hash` 和普通 `evidence export` 仍读取源密文，`evidence export <别名> --unlocked` 才按导出开始时的解锁状态把各已解锁分区的明文写进原分区位置（较短明文之后补零，分区表、其他区域及整盘大小保留）。不支持的布局（分离头部、LUKS2 完整性 / 重加密 / 多数据段）和超过 KDF 资源预算时明确报错。
+BitLocker、LUKS、VeraCrypt 与 FileVault 默认把明文接在源检材上：结果的 `path` 指向可读的卷（如 `/lk/p0`），源检材 ID 不变，案件随后为它补建索引。`--new-image [--as 别名]` 改为注册一份独立的解密检材（`decrypted://…`），关闭源检材时一并关闭；`--offset` / `--length`（相对源检材的字节）选择非分区区域，总是生成独立检材。明文接在源检材上时，`evidence hash` 和普通 `evidence export` 仍读取源密文，`evidence export <别名> --unlocked` 才按导出开始时的解锁状态把各已解锁分区的明文写进原分区位置（较短明文之后补零，分区表、其他区域及整盘大小保留）。不支持的布局（分离头部、LUKS2 完整性 / 重加密 / 多数据段）和超过 KDF 资源预算时明确报错。
 
 ```powershell
 lovelycarve-cli case open "D:\cases\laptop"
-lovelycarve-cli -C "D:\cases\laptop" encryption /laptop/part:2
-lovelycarve-cli -C "D:\cases\laptop" unlock /laptop/part:2 --recovery-password "@D:\keys\recovery.txt"
-lovelycarve-cli -C "D:\cases\laptop" ls /laptop/part:2
+lovelycarve-cli -C "D:\cases\laptop" encryption /laptop/p2
+lovelycarve-cli -C "D:\cases\laptop" unlock /laptop/p2 --recovery-password "@D:\keys\recovery.txt"
+lovelycarve-cli -C "D:\cases\laptop" ls /laptop/p2
 lovelycarve-cli -C "D:\cases\laptop" evidence export laptop -o "D:\output\laptop-decrypted.raw" --unlocked
 ```
 
 ## RAID、LVM 与卷影副本
 
-完整的单 PV LVM 卷可直接在源检材的分区下浏览（`/<别名>/lvm:…`），不必组装。跨盘阵列先把各成员盘登记进同一案件，再在后台进程中运行 `raid detect`：读取 LVM、md 与固件 RAID 元数据，组装完整的阵列，并把每个组装出的阵列或逻辑卷注册为带别名的检材（结果的 `assembled[].path`）；再次运行复用已组装的结果。不完整或不支持的卷不会组装，原因见 `diagnostics`。无元数据的等大成员盘按 RAID0 / 5 推定。
+完整的单 PV LVM 卷组不必组装：其中的逻辑卷直接是源检材卷表里的卷（`/<别名>/p<N>`，`volumes` 的 `in` 指向物理卷所在的分区）。跨盘阵列先把各成员盘登记进同一案件，再在后台进程中运行 `raid detect`：读取 LVM、md 与固件 RAID 元数据，组装完整的阵列，并把每个组装出的阵列或逻辑卷注册为带别名的检材（结果的 `assembled[].path`）；再次运行复用已组装的结果。不完整或不支持的卷不会组装，原因见 `diagnostics`。无元数据的等大成员盘按 RAID0 / 5 推定。
 
 - 克隆主机可能有相同的 VG/PV UUID：`raid detect --member <别名>`（可重复）只检测这些源检材，可在同一进程内分别组装各主机；组装出的检材和卷影副本不能作为成员。
 - 成员缺失或过期的 md 阵列等待确认：`raid detect --degraded <setUuid>` 降级组装该阵列。
-- 跨镜像的 [Btrfs](formats/BTRFS.md)、[bcachefs](formats/BCACHEFS.md)、[APFS Fusion](formats/APFS.md)、[VMFS 5 / 6](formats/VMFS.md) 卷和 [ZFS](formats/ZFS.md) 池也通过 `raid detect` 登记。先加载所有成员，再从结果 `assembled[].path` 下的第一个成员分区 `part:0` 浏览；其余成员列为 `unsupported:N`，在 `volumes` 中标为成员设备（`memberOf`），不单独浏览、建索引或挂载，`find` / `grep` 每个文件只报告一次。同一检材内的完整成员集同样只从第一个成员分区浏览。
+- 跨镜像的 [Btrfs](formats/BTRFS.md)、[bcachefs](formats/BCACHEFS.md)、[APFS Fusion](formats/APFS.md)、[VMFS 5 / 6](formats/VMFS.md) 卷和 [ZFS](formats/ZFS.md) 池也通过 `raid detect` 登记。先加载所有成员，再从结果 `assembled[].path` 下的第一个成员 `p0` 浏览；其余成员 `p1`、`p2`… 不能浏览，在 `volumes` 中标为成员设备（`memberOf` 是 `p0` 的地址），不单独浏览、建索引或挂载，`find` / `grep` 每个文件只报告一次。同一检材内的完整成员集同样只从第一个成员分区浏览。
 - `raid assemble --members a,b,c --level 5 [--layout] [--chunk-sectors] [--data-offset-sectors] [--missing 列] [--as 别名]` 按给定几何手动组装，缺失的列写 `-`。
 - `assembled://` 引用只在组装它的进程中有效；后台进程结束后需重新检测。
 
-LVM 卷中的文件节点 ID 形如 `btrfs:lvm:<分区>:<卷索引>:<子卷>:<inode>`，由目录枚举给出，不能从卷名推测；复制返回的地址或 ID。`vss ls /<别名>` 列出 NTFS 卷影副本，`vss open /<别名>/part:N <序号> [--as 别名]` 把一个副本打开为只读检材（见 [卷影副本](formats/VSS.md)）。
+LVM 卷中的文件节点 ID 形如 `btrfs:lvm:<分区>:<卷索引>:<子卷>:<inode>`，由目录枚举给出，不能从卷名推测；复制返回的地址或 ID。`vss ls /<别名>` 列出 NTFS 卷影副本，`vss open /<别名>/p<N> <序号> [--as 别名]` 把一个副本打开为只读检材（见 [卷影副本](formats/VSS.md)）。
 
 ## 文件恢复
 
@@ -340,12 +343,12 @@ lovelycarve-cli -C "D:\cases\usb" carve export "<扫描ID>" -o "D:\output\recove
 | `plugin market [ls] [--refresh]` | 插件发布页官方索引中的插件、最新版本与安装状态；`--refresh` 不用十分钟内读到的索引 |
 | `plugin market install <插件ID> [--version 版本]` | 从官方索引下载当前平台的插件包，按索引校验大小与 SHA-256，检视后安装（需要确认）；省略版本取最新正式版 |
 | `plugin market index <目录> --title <标题> [--description 说明]` | 为目录中的 `.lcpkg` 写出插件市场的 `index-v2.json`；SDK 0.4 之前的插件包跳过并列在 `legacy` 中 |
-| `analyze ls [--evidence 别名]` | 分析器（`function` 为 `插件/分析器`，带目标、产出与读取的记录类型、选项，不能调度的带 `unavailable` 原因），以及检材上的 `targets`：整个检材、识别出的系统（ID 如 `linux@part:2`，带挂载）与探测器找到的目标（ID 如 `app.chrome@part:3/Users/alice/…/Default`，带所在系统 `parent` 与目录 `root`），各带可在其上运行的 `analyzers` |
+| `analyze ls [--evidence 别名]` | 分析器（`function` 为 `插件/分析器`，带目标、产出与读取的记录类型、选项，不能调度的带 `unavailable` 原因），以及检材上的 `targets`：整个检材、识别出的系统（ID 如 `linux@part:2`，标签如 `Ubuntu 22.04 · p2`，带挂载）与探测器找到的目标（ID 如 `app.chrome@part:3/Users/alice/…/Default`，带所在系统 `parent` 与目录 `root`），各带地址 `path`（系统的根卷、目标的目录）与可在其上运行的 `analyzers`；目标 ID 只作标识 |
 | `analyze status [--evidence 别名] [--target 目标ID] [--plugin 插件ID] [--state 状态,…] [--detect]` | 每个分析器在每个目标上的状态 `state`：`published`（有已发布的结果，带 `runId`、`recordCount`、各记录类型的条数 `recordTypes`、告警数、补零的源字节与是否过期）、`running`、`queued`（等待派发、等待读取的产出方或等待重新启动）、`failed` / `cancelled`（最近的任务失败或取消，没有结果）、`notRun`（适用于该目标，没有任务也没有结果，`recordTypes` 为它会产出的类型）与 `unavailable`（不能调度，带原因）；每行带最近的任务 `task`（`plugin:<n>`、状态、进度与错误），文件目标带地址 `address`。重跑失败或被取消时仍为 `published`，旧结果照常可读，`task` 是失败的那次。`summary` 按状态计数，`evidence` 写出每份检材的目标从哪里来 |
-| `analyze run <插件[/分析器,…]> [--target 目标ID] [--file 地址] [--option 键=值]… [--options-json JSON] [--wait] [--missing]` | 为一个插件在一个目标上的分析器建一批任务，只写插件时取适用于该目标的全部分析器：系统或探测器找到的目标给 `--target`，文件目标给 `--file`，检材目标都不给。每个选项只交给声明了它的分析器，值是 JSON 时保持类型，省略的取默认值。分析器读取的记录还没有已发布的运行时，产出它们的分析器先建任务，这批任务等它们结束。`--wait` 等这批任务结束，返回每个任务的状态、运行 ID 与各记录类型的条数，任一失败时以 `tasksFailed` 失败。`--missing` 只为在该目标上还没有已发布结果的分析器建任务，已有结果或不可用的分析器列在 `skipped` 中（`reason` 为 `published` 或 `unavailable`）；全都有结果时不建任务 |
+| `analyze run <插件[/分析器,…]> [--target 目标ID] [--file 地址] [--option 键=值]… [--options-json JSON] [--wait] [--missing]` | 为一个插件在一个目标上的分析器建一批任务，只写插件时取适用于该目标的全部分析器：系统或探测器找到的目标给 `--target`（目标 ID，或 `analyze ls` 给出的地址 `path`），文件目标给 `--file`，检材目标都不给。每个选项只交给声明了它的分析器，值是 JSON 时保持类型，省略的取默认值。分析器读取的记录还没有已发布的运行时，产出它们的分析器先建任务，这批任务等它们结束。`--wait` 等这批任务结束，返回每个任务的状态、运行 ID 与各记录类型的条数，任一失败时以 `tasksFailed` 失败。`--missing` 只为在该目标上还没有已发布结果的分析器建任务，已有结果或不可用的分析器列在 `skipped` 中（`reason` 为 `published` 或 `unavailable`）；全都有结果时不建任务 |
 | `analyze try <插件包目录> <分析器> [--target 目标ID] [--evidence 别名]` | 在临时案件里运行插件包目录（带 `plugin.json` 的插件包，或只有 `package.toml` 的[声明式插件包](PLUGIN_PROTOCOL.md#声明式插件包)）的一个分析器并列出各记录类型的记录，不建任务、不留结果，用于编写插件；省略 `--target` 时取分析器适用的第一个目标。读取其他分析器结果的分析器在这里读不到上游记录。有告警或补零的源字节时退出码为 `2` |
 | `results ls [--evidence 别名] [--target 目标ID]` | 已发布的结果：每行是一个运行在一个目标上产出的一种记录类型，带 `recordType`、`target`、条数、已删除数、`runId`、分析器、告警数、补零的源字节、是否过期与发布时间；声明了分组字段的带 `groups`（字段、各取值的 `filter`、记录数与已删除数），BCP 结果带 `bcpGroups` |
-| `results rows <记录类型> [--evidence 别名] [--target 目标ID] [--analyzer 分析器] [--run 运行ID]… [--keyword] [--filter 列=值]… [--group 值] [--sort 列] [--desc] [--limit] [--cursor 游标 \| --all]` | 分页读取一种记录：检材里产出它的已发布运行合为一张表，可按目标、分析器或运行缩小；每页 1–500 条（缺省 100），超出范围报错。`runs` 列出读到的运行，`nextCursor` 固定这些运行，其中一个被替换后续页以 `sourceChanged` 失败。`--filter` 可重复：同一列的值之间为或，不同列之间为且，`列=` 匹配空单元格；列表与 JSON 列不参与。`--group` 只取分组字段的一个子项（`results ls` 中 `groups.values` 的 `filter`，空字符串为没有值的记录）。记录的来源与 `file` 字段的值带地址 `address`（`/<别名>/<卷>/<路径>` 或 `/<别名>/@<节点 ID>`）；`blob` 字段读作 `{ mime, size, sha256 }`。`<记录类型>` 写成 `@<特征>`（`@account`）时读取实现该特征的全部记录类型，列为特征的角色，每条记录另带 `type` |
+| `results rows <记录类型> [--evidence 别名] [--target 目标ID] [--analyzer 分析器] [--run 运行ID]… [--keyword] [--filter 列=值]… [--group 值] [--sort 列] [--desc] [--limit] [--cursor 游标 \| --all]` | 分页读取一种记录：检材里产出它的已发布运行合为一张表，可按目标、分析器或运行缩小；每页 1–500 条（缺省 100），超出范围报错。`runs` 列出读到的运行，`nextCursor` 固定这些运行，其中一个被替换后续页以 `sourceChanged` 失败。`--filter` 可重复：同一列的值之间为或，不同列之间为且，`列=` 匹配空单元格；列表与 JSON 列不参与。`--group` 只取分组字段的一个子项（`results ls` 中 `groups.values` 的 `filter`，空字符串为没有值的记录）。记录的来源与 `file` 字段的值带地址 `address`（`/<别名>/p<N>/<路径>` 或 `/<别名>/@<节点 ID>`）；`blob` 字段读作 `{ mime, size, sha256 }`。`<记录类型>` 写成 `@<特征>`（`@account`）时读取实现该特征的全部记录类型，列为特征的角色，每条记录另带 `type` |
 | `results export <记录类型> -o <新文件> [--format jsonl\|csv] [--media <新目录>] [与 rows 相同的范围与筛选]` | 流式导出全部匹配的记录；输出文件写完才出现，不覆盖已有文件。`--media` 把 `blob` 字段的字节写到新目录，文件名为 `<记录ID>-<字段>.<扩展名>`，结果带 `media.files` |
 | `results facets <运行ID> <记录类型> <列> [--keyword] [--filter 列=值]… [--group 值] [--limit]` | 一列的去重值与记录数（按数量降序，默认最多 200 个），在关键词、分组子项与其他列的筛选下统计 |
 | `results schema <记录类型>` | 记录类型的字段与类型：已发布过时取最新的结构，否则取已安装插件声明的结构 |
@@ -361,7 +364,7 @@ lovelycarve-cli -C "D:\cases\usb" carve export "<扫描ID>" -o "D:\output\recove
 ```powershell
 lovelycarve-cli -C "D:\cases\nas" analyze status --target linux@part:2
 lovelycarve-cli -C "D:\cases\nas" analyze status --state notRun,failed --detect
-lovelycarve-cli -C "D:\cases\nas" analyze run org.lovelycarve.linuxinfo --target linux@part:2 --missing --wait
+lovelycarve-cli -C "D:\cases\nas" analyze run org.lovelycarve.linuxinfo --target /nas/p2 --missing --wait
 lovelycarve-cli -C "D:\cases\nas" analyze run org.lovelycarve.linuxinfo/users,logins --target linux@part:2 --wait
 lovelycarve-cli -C "D:\cases\nas" results rows linux.user --target linux@part:2 --sort uid --desc
 lovelycarve-cli -C "D:\cases\nas" results export linux.login -o "D:\output\logins.csv" --format csv
@@ -394,12 +397,12 @@ lovelycarve-cli -C "D:\cases\nas" results export linux.login -o "D:\output\login
 
 ```text
 lovelycarve-cli -C D:\cases\nas shell
-lovelycarve:/> cd /nas/part:0/home
-lovelycarve:/nas/part:0/home> ls
-lovelycarve:/nas/part:0/home> tree alice --depth 3 --name report
-lovelycarve:/nas/part:0/home> stat alice/report.txt
-lovelycarve:/nas/part:0/home> export alice/report.txt -o "D:\output\report.txt"
-lovelycarve:/nas/part:0/home> exit
+lovelycarve:/> cd /nas/p1/home
+lovelycarve:/nas/p1/home> ls
+lovelycarve:/nas/p1/home> tree alice --depth 3 --name report
+lovelycarve:/nas/p1/home> stat alice/report.txt
+lovelycarve:/nas/p1/home> export alice/report.txt -o "D:\output\report.txt"
+lovelycarve:/nas/p1/home> exit
 ```
 
 `shell` 在一个进程中逐行执行命令，语法与命令行相同（省略程序名），案件、检材、解锁与扫描在命令之间保持；案件有后台进程时每行交给它执行。`cd <地址>` 切换目录（也接受 `/<别名>/@<ID>`），`pwd` 显示当前目录，`help` 显示帮助，`exit` 退出；相对地址从当前目录开始，`ls`、`grep` 省略地址时、`find` 省略 `--under` 时作用于当前目录。引号只负责分组，Windows 反斜杠保持原样，不做变量展开或管道。`-C`、`--image` 只能在启动 shell 时给出。
@@ -457,7 +460,7 @@ lovelycarve-cli completion powershell >> $PROFILE
 - **QCOW**：压缩簇与差分父链自动读取；legacy AES 镜像用 `--qcow-password @文件` 或 `--qcow-key @文件`（16 字节，二选一）。该格式没有密钥验证器，成功打开不证明密码正确。见 [QCOW](formats/QCOW.md)。
 - **EWF、VMDK、VHD / VHDX**：纯 Rust 读取器，不依赖 libewf / libvmdk / libvhdi。能力与限制见 [EWF](formats/EWF.md)、[VMDK](formats/VMDK.md)、[VHD / VHDX](formats/VHD.md)。
 - **光盘**：ISO、Mode 1 / XA Form 1 的 BIN 和 CUE；多轨或多数据文件选择 `.cue`，`evidence show` 的 `opticalDisc` 给出轨道、会话与来源范围。见 [CDFS](formats/CDFS.md)。
-- **UBI 与小米 HDR1 固件**：命名卷列在 `/<别名>/part:0` 下，`<卷名>.img` 提供原始逻辑字节。见 [UBI](formats/UBI.md)。
+- **UBI 与小米 HDR1 固件**：命名卷列在 `/<别名>/p0` 下，`<卷名>.img` 提供原始逻辑字节。见 [UBI](formats/UBI.md)。
 - **bcachefs**：支持单设备和完整多设备卷。按列出的目录项进入原生子卷与 snapshot，不同视图中相同的 inode 编号指向各自的内容。见 [bcachefs](formats/BCACHEFS.md)。
 - **NILFS2**：显示最新提交的目录树；稀疏区读零，已分配数据缺失或日志 CRC 不匹配报错，dirty / recovery 卷明确拒绝；CLI 暂不选择历史检查点。见 [NILFS2](formats/NILFS2.md)。
 - **BeFS / GFS2 / OCFS2**：内联与外联扩展属性用 `streams`、`cat --stream`、`export --stream` 读取，GFS2 / OCFS2 保留 `user.` 等命名空间前缀；需要日志重放的卷明确拒绝。

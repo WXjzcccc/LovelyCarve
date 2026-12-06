@@ -39,7 +39,8 @@ const props = withDefaults(
   { size: 14, expanded: false },
 );
 
-const isPartition = computed(() => /^part:\d+$/.test(props.id) || /^lvm:\d+:\d+$/.test(props.id));
+// Volume roots: partitions, logical volumes, APFS volumes and snapshots.
+const isPartition = computed(() => /^part:\d+$/.test(props.id) || /^lvm:\d+:\d+$/.test(props.id) || /^apfs:part:\d+:[^:]+:$/.test(props.id));
 
 // Use the container icon for group nodes and container roots in the Docker Engine view of a Linux
 // image. Inside a container, use the actual file or directory icon.

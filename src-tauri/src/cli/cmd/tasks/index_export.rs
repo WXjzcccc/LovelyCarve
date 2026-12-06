@@ -5,7 +5,6 @@
 //! once the export is complete, and never replaces an existing one.
 
 use std::{
-    collections::HashMap,
     io::{BufWriter, Write as _},
     ops::ControlFlow,
     path::Path,
@@ -14,41 +13,27 @@ use std::{
 use anyhow::Context as _;
 use serde_json::{json, Value};
 
-use super::{index_address, volume_key, IndexExportArgs};
+use super::{volume_key, IndexExportArgs};
 use crate::{
     cli::{
-        browsing::LastLink,
-        cmd::browse::{address_from_root_path, root_ids, volume_address},
-        exec::Exec,
-        unreadable::Unreadable,
-        wire::Camel,
-        CliError, Output,
+        browsing::LastLink, exec::Exec, unreadable::Unreadable, volume_names::VolumeNames,
+        wire::Camel, CliError, Output,
     },
     commands::filesystem::filesystem_snapshot_index::{index_targets, IndexCoverage},
-    core::{
-        catalog::volume_index::{self, IndexedNode, VolumeIndex},
-        filesystem::fs_all::ROOT_VOLUME_KEY,
-    },
+    core::catalog::volume_index::{self, IndexedNode, VolumeIndex},
 };
 
-/// How the paths of an index become addresses.
-enum Addresses {
-    /// A volume: the address of its root, then the path.
-    Volume(String),
-    /// A folder or an archive: the evidence, then the path with its first
-    /// level written as the root entry's ID.
-    Root {
-        alias: String,
-        ids: HashMap<String, String>,
-    },
+/// How the paths of an index become addresses: those of the volume `key`
+/// of the evidence `alias`.
+struct Addresses {
+    alias: String,
+    key: String,
+    names: VolumeNames,
 }
 
 impl Addresses {
     fn of(&self, path: &str) -> String {
-        match self {
-            Self::Volume(root) => format!("{root}{path}"),
-            Self::Root { alias, ids } => address_from_root_path(alias, ids, path),
-        }
+        self.names.path_address(&self.alias, &self.key, path)
     }
 }
 
@@ -74,7 +59,8 @@ pub async fn export(exec: &Exec, args: IndexExportArgs) -> Result<Output, CliErr
     let key = volume_key(exec, &target).await?;
     let image_id = target.image_id().clone();
     let alias = target.evidence.alias.clone();
-    let address = index_address(&alias, &key);
+    let names = VolumeNames::of_evidence(exec, &image_id).await;
+    let address = names.address(&alias, &key);
     let image = exec.image(&image_id).await?;
     let Some(indexed) = index_targets(&exec.state, &image, &image_id, IndexCoverage::Any)
         .await
@@ -86,13 +72,10 @@ pub async fn export(exec: &Exec, args: IndexExportArgs) -> Result<Output, CliErr
             format!("{address} 没有可用的卷索引：用 index build {address} 构建；index ls 查看状态"),
         ));
     };
-    let addresses = if &*key == ROOT_VOLUME_KEY {
-        Addresses::Root {
-            ids: root_ids(exec, &image_id).await?,
-            alias: alias.clone(),
-        }
-    } else {
-        Addresses::Volume(volume_address(exec, &alias, &image_id, &key).await)
+    let addresses = Addresses {
+        alias: alias.clone(),
+        key: key.to_string(),
+        names: names.clone(),
     };
     let (written, said, unreadable) = tokio::task::spawn_blocking(move || {
         let index = indexed.open()?;
@@ -113,7 +96,7 @@ pub async fn export(exec: &Exec, args: IndexExportArgs) -> Result<Output, CliErr
         "truncated": said.truncated,
     });
     let mut missing = Unreadable::default();
-    missing.add_indexed(&alias, &unreadable.into_iter().collect());
+    missing.add_indexed(&alias, &names, &unreadable.into_iter().collect());
     missing.insert_into(&mut value);
     Ok(Output::json(value))
 }
@@ -122,7 +105,13 @@ pub async fn export(exec: &Exec, args: IndexExportArgs) -> Result<Output, CliErr
 fn row_value(row: &IndexedNode<'_>, addresses: &Addresses) -> anyhow::Result<Value> {
     let mut value = serde_json::to_value(Camel(&row.node)).context("serialize index row")?;
     if let Some(fields) = value.as_object_mut() {
-        fields.insert("path".into(), json!(addresses.of(row.path)));
+        fields.insert(
+            "path".into(),
+            json!(addresses.of(&crate::cli::volume_names::listed_path(
+                row.path,
+                &row.node.name
+            ))),
+        );
         fields.insert("listedUnder".into(), json!(row.parent));
     }
     Ok(value)
@@ -207,6 +196,14 @@ mod tests {
         .expect("open")
     }
 
+    fn volume(key: &str) -> Addresses {
+        Addresses {
+            alias: "ev".to_owned(),
+            key: key.to_owned(),
+            names: VolumeNames::default(),
+        }
+    }
+
     fn lines(path: &Path) -> Vec<Value> {
         std::fs::read_to_string(path)
             .expect("read export")
@@ -219,12 +216,7 @@ mod tests {
     fn every_row_is_one_line_with_its_address() {
         let directory = tempfile::tempdir().expect("tempdir");
         let output = directory.path().join("index.jsonl");
-        let written = write_rows(
-            &index(),
-            &output,
-            &Addresses::Volume("/ev/part:0".to_owned()),
-        )
-        .expect("export");
+        let written = write_rows(&index(), &output, &volume("part:0")).expect("export");
         assert_eq!(
             written,
             Written {
@@ -243,10 +235,10 @@ mod tests {
                 ))
                 .collect::<Vec<_>>(),
             vec![
-                ("/ev/part:0/a", "part:0"),
-                ("/ev/part:0/b", "part:0"),
-                ("/ev/part:0/b/c 文件.txt", "dir-b"),
-                ("/ev/part:0/b/d", "dir-b"),
+                ("/ev/p0/a", "part:0"),
+                ("/ev/p0/b", "part:0"),
+                ("/ev/p0/b/c 文件.txt", "dir-b"),
+                ("/ev/p0/b/d", "dir-b"),
             ]
         );
         assert_eq!(
@@ -268,7 +260,7 @@ mod tests {
                 },
                 "linkTarget": "/a",
                 "hasSnapshot": false,
-                "path": "/ev/part:0/b/d",
+                "path": "/ev/p0/b/d",
                 "listedUnder": "dir-b",
             })
         );
@@ -281,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn a_logical_source_addresses_its_first_level_by_id() {
+    fn a_logical_source_is_addressed_below_its_root_entry() {
         let directory = tempfile::tempdir().expect("tempdir");
         let output = directory.path().join("index.jsonl");
         let index = index_entries(
@@ -295,17 +287,13 @@ mod tests {
         .expect("lay out")
         .into_index()
         .expect("open");
-        let addresses = Addresses::Root {
-            alias: "ev".to_owned(),
-            ids: [("data".to_owned(), "folder:".to_owned())].into(),
-        };
-        write_rows(&index, &output, &addresses).expect("export");
+        write_rows(&index, &output, &volume("root")).expect("export");
         assert_eq!(
             lines(&output)
                 .iter()
                 .map(|row| row["path"].clone())
                 .collect::<Vec<_>>(),
-            vec![json!("/ev/folder:"), json!("/ev/folder:/a")]
+            vec![json!("/ev"), json!("/ev/a")]
         );
     }
 
@@ -314,12 +302,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("tempdir");
         let output = directory.path().join("index.jsonl");
         std::fs::write(&output, b"kept").expect("write");
-        let error = write_rows(
-            &index(),
-            &output,
-            &Addresses::Volume("/ev/part:0".to_owned()),
-        )
-        .expect_err("refused");
+        let error = write_rows(&index(), &output, &volume("part:0")).expect_err("refused");
         assert!(format!("{error:#}").contains("save"), "{error:#}");
         assert_eq!(std::fs::read(&output).expect("read"), b"kept");
         assert_eq!(

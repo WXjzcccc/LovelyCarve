@@ -34,7 +34,7 @@ Windows Vista 及以后的事件日志（`.evtx`，文件头 `ElfFile\0`）由 v
 CLI `inspect` 按文件头或 `.evtx` 扩展名识别（`--as evtx`），输出日志概况；记录与单条事件经 `rpc` 读取：
 
 ```powershell
-lovelycarve-cli -C "<案件目录>" inspect /<别名>/<卷>/Windows/System32/winevt/Logs/Security.evtx
+lovelycarve-cli -C "<案件目录>" inspect /<别名>/p<N>/Windows/System32/winevt/Logs/Security.evtx
 lovelycarve-cli -C "<案件目录>" rpc fs_evtx_records --body '{"imageId":"<检材 ID>","nodeId":"<节点 ID>","query":{"eventIds":"4624,4625","levels":["auditFailure"]},"offset":0,"limit":100}'
 lovelycarve-cli -C "<案件目录>" rpc fs_evtx_event --body '{"imageId":"<检材 ID>","nodeId":"<节点 ID>","index":0}'
 ```

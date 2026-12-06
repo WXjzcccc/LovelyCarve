@@ -122,12 +122,15 @@
 import { tr } from '../../../composables/useLocale';
 
 import { vDisclosureMotion } from '../../../composables/uiMotionDirectives';
-import { computed, ref, watch } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 import { Briefcase, ChevronRight, Clock, FolderOpen, HardDrive, Layers, Loader2, Lock, Plus, Trash2, Unlock, X } from 'lucide-vue-next';
 import CaseEvidenceRow from './CaseEvidenceRow.vue';
 import UnreadableDirectoryList from './UnreadableDirectoryList.vue';
 
 import type { ImageInfo } from '../../../lib/ipc/image';
+import { fsVolumes } from '../../../lib/ipc/fs/query';
+import type { FsVolume } from '../../../lib/ipc/fs/types';
+import { volumeLabel } from '../../../lib/models/volumeNames';
 import { useCaseSession } from '../composables/useCaseSession';
 import { useRaidOverview } from '../../raid/api';
 import { confirmWithResult } from '../../../composables/useConfirm';
@@ -321,38 +324,54 @@ interface VolumeChoice {
   label: string;
 }
 
+/**
+ * The one volume of a logical source: docker / folder / tar / zip / 7z / AD1 evidence surfaces as a
+ * single synthetic `root` volume (no partition table), as the backend's `browsable_volume_keys` keys
+ * it. Without it the modal would show no volume to snapshot although the backend snapshots it.
+ */
+const logicalRoot = computed<VolumeChoice | null>(() => {
+  const format = props.imageInfo?.source_format;
+  if (!format || !['docker', 'folder', 'tar', 'android_backup', 'zip', 'sevenz', 'ad1'].includes(format)) return null;
+  const label = format === 'docker'
+    ? tr("容器根")
+    : format === 'folder'
+      ? tr("文件夹根")
+      : format === 'ad1'
+        ? tr("逻辑镜像根")
+        : tr("归档根");
+  return { key: 'root', label };
+});
+
+/** The volume table of the current disk evidence, read again for another evidence, a reopened modal
+ *  or a newly unlocked partition. */
+const volumeTable = shallowRef<FsVolume[]>([]);
+let volumeTableRead = 0;
+watch(
+  () => [props.visible, props.imageId, logicalRoot.value === null, props.imageInfo?.unlocked_partitions?.length ?? 0] as const,
+  async ([visible, imageId, disk]) => {
+    const read = ++volumeTableRead;
+    if (!visible || !imageId || !disk) return;
+    try {
+      const listed = await fsVolumes({ imageId });
+      if (read === volumeTableRead) volumeTable.value = listed;
+    } catch (err) {
+      if (read === volumeTableRead) {
+        volumeTable.value = [];
+        operationError.value = tr("读取卷表失败：{0}", { 0: err });
+      }
+    }
+  },
+  { immediate: true },
+);
+
+/** Every volume with an index of its own: partitions with a file system, logical and APFS volumes.
+ *  A container has no row; its volumes have theirs. */
 const currentVolumes = computed<VolumeChoice[]>(() => {
-  const info = props.imageInfo;
-  if (!info || !props.imageId) return [];
-  // docker / folder / tar / zip / 7z / AD1 evidence all surface as a single
-  // synthetic `root` volume (no partition table) — mirror the backend
-  // `browsable_volume_keys`, which keys them all by "root". Without these here
-  // the modal would fall through to the empty `partitions` list and show
-  // "No volumes available for snapshot", hiding the build/rebuild control even though the backend
-  // snapshots them.
-  if (
-    info.source_format === 'docker' ||
-    info.source_format === 'folder' ||
-    info.source_format === 'tar' ||
-    info.source_format === 'android_backup' ||
-    info.source_format === 'zip' ||
-    info.source_format === 'sevenz' ||
-    info.source_format === 'ad1'
-  ) {
-    const label =
-      info.source_format === 'docker'
-        ? tr("容器根")
-        : info.source_format === 'folder'
-          ? tr("文件夹根")
-          : info.source_format === 'ad1'
-            ? tr("逻辑镜像根")
-            : tr("归档根");
-    return [{ key: 'root', label }];
-  }
-  return info.partitions.map((p) => ({
-    key: `part:${p.id}`,
-    label: p.label || tr("分区 {0} · {1}", { 0: p.id, 1: p.kind }),
-  }));
+  if (!props.imageInfo || !props.imageId) return [];
+  if (logicalRoot.value) return [logicalRoot.value];
+  return volumeTable.value
+    .filter((volume) => volume.indexed)
+    .map((volume) => ({ key: volume.volume_key, label: volumeLabel(volume, tr) }));
 });
 
 function snapshotFor(volumeKey: VolumeKey) {

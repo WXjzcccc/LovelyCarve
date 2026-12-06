@@ -2,7 +2,8 @@
 import { tr } from '../../../composables/useLocale';
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
 import { containerFsChildren as fsChildren, containerFsChildrenPage as fsChildrenPage } from './containerReads';
-import type { FsNode } from '../../../lib/ipc/fs/types';
+import { fsVolumes } from '../../../lib/ipc/fs/query';
+import type { FsNode, FsVolume } from '../../../lib/ipc/fs/types';
 import { notifyError } from '../../../composables/useToast';
 import { isHostDockerContainerRootId } from '../model/model';
 import { fileTreePathFor, visibleFileTreeRows, type TreeNodeData, type TreeRow, type TreeStackFrame } from '../model/fileTree';
@@ -96,11 +97,14 @@ export function useFileTree(options: FileTreeOptions) {
     attemptedCounts.clear();
     if (!options.imageId()) return;
     try {
-      const fetched = await fsChildren({
-        imageId: options.imageId(),
-        parentId: 'root',
-      });
+      const imageId = options.imageId();
+      // The volume table gives the volumes their titles; the tree works without them.
+      const [fetched, volumes] = await Promise.all([
+        fsChildren({ imageId, parentId: 'root' }),
+        fsVolumes({ imageId }).catch((): FsVolume[] => []),
+      ]);
       if (!current(gen)) return;
+      const titles = new Map(volumes.map(volume => [volume.node_id as string, volume.title]));
       const ids: string[] = [];
       for (const n of fetched) {
         if (n.deleted) continue;
@@ -115,6 +119,7 @@ export function useFileTree(options: FileTreeOptions) {
           loading: false,
           childCount: null,
           driveLetter: null,
+          title: titles.get(n.id) ?? null,
         });
       }
       rootIds.value = ids;

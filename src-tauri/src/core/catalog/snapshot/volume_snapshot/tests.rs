@@ -6,7 +6,7 @@ use crate::core::filesystem::volumes::ntfs::{NtfsNameTimes, NtfsSource};
 
 #[test]
 fn partitions_without_files_are_not_walked() {
-    assert!(holds_files(PartitionKind::Lvm));
+    use crate::core::filesystem::volume_table::holds_files;
     for kind in [
         PartitionKind::Apm,
         PartitionKind::BiosBoot,
@@ -16,13 +16,16 @@ fn partitions_without_files_are_not_walked() {
         PartitionKind::Mdadm,
         PartitionKind::Swap,
         PartitionKind::Unknown,
+        // A container's volumes hold its files.
+        PartitionKind::Lvm,
+        PartitionKind::ApfsContainer,
     ] {
         assert!(!holds_files(kind), "{kind:?}");
     }
 }
 
 #[test]
-fn a_logical_volume_is_indexed_with_its_partition() {
+fn a_logical_volume_is_indexed_on_its_own_and_its_group_not() {
     use crate::core::common::error::{code_of, ErrorCode};
     use crate::core::evidence::partitions::lvm2::test_support::fragmented;
     const EXT: &[u8] = include_bytes!("../../../../../vendor/ext4-view/test_data/audit_ext.bin");
@@ -30,17 +33,10 @@ fn a_logical_volume_is_indexed_with_its_partition() {
     let source = directory.path().join("lvm.raw");
     std::fs::write(&source, fragmented(EXT)).expect("write image");
     let image = Arc::new(EvidenceSession::open(&source).expect("open image"));
+    assert_eq!(browsable_volume_keys(&image), vec!["lvm:0:0"]);
 
-    // Walking the LVM partition descends into the logical volume: its files
-    // are among the partition's rows, below the volume's own node.
-    let (listings, _) = walk(&image, "part:0", 1000).expect("partition walk");
-    let volumes = listings.children("part:0").expect("partition root");
-    assert!(
-        volumes
-            .iter()
-            .any(|node| node.id == "lvm:0:0" && node.kind == NodeKind::Dir),
-        "{volumes:?}"
-    );
+    // The logical volume's rows start at its own root, paths inside it.
+    let (listings, _) = walk(&image, "lvm:0:0", 1000).expect("logical volume walk");
     let inline = listings
         .children("lvm:0:0")
         .expect("logical volume root")
@@ -48,11 +44,12 @@ fn a_logical_volume_is_indexed_with_its_partition() {
         .find(|node| node.name == "inline")
         .expect("a file of the logical volume");
     assert_eq!(inline.id, "ext4:lvm:0:0:12");
+    assert!(listings.entries.iter().any(|entry| entry.path == "/inline"));
 
-    // A walk of the logical volume alone would hold the same files again.
-    let refused = walk(&image, "lvm:0:0", 1000).expect_err("logical volume refused");
+    // The partition that holds the volume group has no index of its own.
+    let refused = walk(&image, "part:0", 1000).expect_err("container refused");
     assert_eq!(code_of(&refused), Some(ErrorCode::InvalidInput));
-    assert!(refused.to_string().contains("part:0"), "{refused:#}");
+    assert!(refused.to_string().contains("p1"), "{refused:#}");
 }
 
 #[test]

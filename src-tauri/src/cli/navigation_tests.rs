@@ -207,10 +207,16 @@ fn assembled_btrfs_device_set_is_listed_indexed_and_found_once() {
                         (json!("unsupported:1"), json!("unallocated")),
                     ]
                 );
-                let member = try_run(&exec, &["ls", &format!("{address}/part:1/hello.txt")])
+                // A member device is listed, and its files are read from the
+                // set's first device.
+                let member = try_run(&exec, &["ls", &format!("{address}/p1/hello.txt")])
                     .await
                     .unwrap_err();
-                assert!(member.message.contains("part:0"), "{}", member.message);
+                assert!(
+                    member.message.contains(&format!("{address}/p0")),
+                    "{}",
+                    member.message
+                );
                 let volumes = run(&exec, &["volumes", &address]).await;
                 let members: Vec<_> = volumes["items"]
                     .as_array()
@@ -218,10 +224,7 @@ fn assembled_btrfs_device_set_is_listed_indexed_and_found_once() {
                     .iter()
                     .map(|row| row["memberOf"].clone())
                     .collect();
-                assert_eq!(
-                    members,
-                    vec![Value::Null, json!(format!("{address}/part:0"))]
-                );
+                assert_eq!(members, vec![Value::Null, json!(format!("{address}/p0"))]);
 
                 let alias = address.trim_start_matches('/');
                 let indexes = run(&exec, &["index", "ls"]).await;
@@ -235,10 +238,7 @@ fn assembled_btrfs_device_set_is_listed_indexed_and_found_once() {
                 assert_eq!(indexed, vec![json!("part:0")], "{indexes}");
                 let found = run(&exec, &["find", "hello.txt", "--under", &address]).await;
                 assert_eq!(found["total"], 1, "{found}");
-                assert_eq!(
-                    found["items"][0]["path"],
-                    format!("{address}/part:0/hello.txt")
-                );
+                assert_eq!(found["items"][0]["path"], format!("{address}/p0/hello.txt"));
                 exec.background.wait(&state).await.unwrap();
             });
         })
@@ -410,11 +410,11 @@ fn caseless_ntfs_ids_case_matching_and_tree_addresses() {
                         .as_array()
                         .unwrap()
                         .iter()
-                        .any(|node| node["path"] == "/ntfs/part:0"));
+                        .any(|node| node["path"] == "/ntfs/p0"));
                     // NTFS folds case: a unique case-insensitive match is the file.
-                    let file = run(&exec, &["stat", "/ntfs/part:0/FILE1.TXT"]).await;
+                    let file = run(&exec, &["stat", "/ntfs/p0/FILE1.TXT"]).await;
                     assert_eq!(file["name"], "file1.txt");
-                    assert_eq!(file["path"], "/ntfs/part:0/file1.txt");
+                    assert_eq!(file["path"], "/ntfs/p0/file1.txt");
                     for indexed in [false, true] {
                         if indexed {
                             exec.background.wait(&state).await.unwrap();
@@ -427,7 +427,7 @@ fn caseless_ntfs_ids_case_matching_and_tree_addresses() {
                         assert_eq!(by_id["path"], file["path"]);
                         assert_eq!(by_id["id"], file["id"]);
                     }
-                    let tree = run(&exec, &["tree", "/ntfs/part:0", "--name", "file1"]).await;
+                    let tree = run(&exec, &["tree", "/ntfs/p0", "--name", "file1"]).await;
                     assert_eq!(tree["items"][0]["path"], file["path"]);
                     let round_trip =
                         run(&exec, &["stat", tree["items"][0]["path"].as_str().unwrap()]).await;
@@ -446,7 +446,7 @@ fn caseless_ntfs_ids_case_matching_and_tree_addresses() {
 }
 
 #[test]
-fn duplicate_complex_volume_names_are_entered_by_root_id_and_node_id() {
+fn volumes_sharing_a_label_are_entered_by_number_and_node_id() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
@@ -460,7 +460,6 @@ fn duplicate_complex_volume_names_are_entered_by_root_id_and_node_id() {
                 let mut image = DiskImage::open_with_id("duplicate-volumes", path).unwrap();
                 let mut first = image.partitions[0].clone();
                 let label = "数据卷 (Basic data partition) · 备份";
-                let navigation_name = "数据卷_Basic_data_partition_备份";
                 first.label = Some(label.into());
                 let mut second = first.clone();
                 second.id = 2;
@@ -478,16 +477,16 @@ fn duplicate_complex_volume_names_are_entered_by_root_id_and_node_id() {
                     .to_owned();
                 let info = run(&exec, &["evidence", "show", &alias]).await;
                 assert_eq!(info["partitions"][0]["label"], label);
-                let ambiguous = try_run(&exec, &["stat", &format!("/{alias}/{navigation_name}")])
+                // A label is no address: it points at every volume it names.
+                let by_label = try_run(&exec, &["stat", &format!("/{alias}/{label}")])
                     .await
                     .unwrap_err();
-                assert!(
-                    ambiguous.message.contains("不唯一"),
-                    "{}",
-                    ambiguous.message
+                assert_eq!(
+                    by_label.details.unwrap()["suggested"],
+                    json!([format!("/{alias}/p0"), format!("/{alias}/p2")])
                 );
                 for partition in [0, 2] {
-                    let volume = format!("/{alias}/part:{partition}");
+                    let volume = format!("/{alias}/p{partition}");
                     let named = run(&exec, &["stat", &format!("{volume}/FILE1.TXT")]).await;
                     assert!(named["id"]
                         .as_str()
@@ -674,43 +673,45 @@ fn logical_volume_files_are_indexed_found_and_searched_once() {
                     hits
                 };
                 let hit = |id: &str, path: &str| (id.to_owned(), path.to_owned());
+                // The logical volume `root` is numbered after the two
+                // partitions.
                 let in_volume = vec![
-                    hit("ext4:lvm:1:0:12", "/disk/part:1/root/compact/base"),
-                    hit("ext4:lvm:1:0:12", "/disk/part:1/root/inline"),
+                    hit("ext4:lvm:1:0:12", "/disk/p2/compact/base"),
+                    hit("ext4:lvm:1:0:12", "/disk/p2/inline"),
                 ];
                 let everywhere = [
                     in_volume.clone(),
                     vec![
-                        hit("ext4:part:0:12", "/disk/part:0/compact/base"),
-                        hit("ext4:part:0:12", "/disk/part:0/inline"),
+                        hit("ext4:part:0:12", "/disk/p0/compact/base"),
+                        hit("ext4:part:0:12", "/disk/p0/inline"),
                     ],
                 ]
                 .concat();
 
-                // The LVM partition's index holds its logical volume, which
-                // has no index of its own.
-                let partitions = ["part:0", "part:1"];
-                assert_eq!(indexed(run(&exec, &["index", "ls"]).await), partitions);
+                // The logical volume has an index of its own; the LVM
+                // partition that holds it has none.
+                let volumes = ["lvm:1:0", "part:0"];
+                assert_eq!(indexed(run(&exec, &["index", "ls"]).await), volumes);
                 assert_eq!(
                     paths(run(&exec, &["find", "inline"]).await),
-                    ["/disk/part:0/inline", "/disk/part:1/root/inline"]
+                    ["/disk/p0/inline", "/disk/p2/inline"]
                 );
                 assert_eq!(
-                    paths(run(&exec, &["find", "inline", "--under", "/disk/part:1/root"]).await),
-                    ["/disk/part:1/root/inline"]
+                    paths(run(&exec, &["find", "inline", "--under", "/disk/p2"]).await),
+                    ["/disk/p2/inline"]
                 );
                 assert_eq!(hits(run(&exec, &["grep", "ABCDEFGHIJ"]).await), everywhere);
                 assert_eq!(
-                    hits(run(&exec, &["grep", "ABCDEFGHIJ", "/disk/part:1/root"]).await),
+                    hits(run(&exec, &["grep", "ABCDEFGHIJ", "/disk/p2"]).await),
                     in_volume
                 );
 
-                // An index built for an address in the logical volume is its
-                // partition's.
-                let built = run(&exec, &["index", "build", "/disk/part:1/root"]).await;
-                assert_eq!(built["volumeKey"], "part:1");
+                // An index built for an address in the logical volume is the
+                // logical volume's.
+                let built = run(&exec, &["index", "build", "/disk/p2/compact"]).await;
+                assert_eq!(built["volumeKey"], "lvm:1:0");
                 exec.background.wait(&state).await.unwrap();
-                assert_eq!(indexed(run(&exec, &["index", "ls"]).await), partitions);
+                assert_eq!(indexed(run(&exec, &["index", "ls"]).await), volumes);
                 assert_eq!(hits(run(&exec, &["grep", "ABCDEFGHIJ"]).await), everywhere);
                 exec.background.wait(&state).await.unwrap();
             });

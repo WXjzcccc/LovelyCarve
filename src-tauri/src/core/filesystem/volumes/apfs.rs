@@ -144,15 +144,6 @@ pub fn open_apfs_source(image: &Arc<EvidenceSession>, source: ApfsSource) -> Res
     }
 }
 
-pub fn apfs_volume_nodes(image: Arc<DiskImage>, partition: &Partition) -> Result<Vec<FsNode>> {
-    let infos = list_apfs_volumes(Arc::clone(&image), partition)?;
-    let parent_id = format!("part:{}", partition.id);
-    Ok(infos
-        .into_iter()
-        .map(|info| apfs_volume_node(partition.id, &parent_id, info))
-        .collect())
-}
-
 #[derive(serde::Serialize)]
 pub struct ApfsEncryptionVolume {
     pub index: usize,
@@ -287,10 +278,26 @@ pub(crate) fn has_live_apfs_roots(image: &DiskImage, parent_id: &str) -> bool {
         })
 }
 
-pub(crate) fn apfs_browse_nodes(
+/// A volume or snapshot an APFS container holds: its root node and the name
+/// the container gives it.
+pub(crate) struct ApfsContained {
+    pub node: FsNode,
+    pub name: String,
+    pub snapshot: bool,
+    /// The bytes a volume has allocated in its container; 0 for a snapshot,
+    /// which shares its volume's blocks.
+    pub size: u64,
+    /// An encrypted volume whose key has not been given.
+    pub locked: bool,
+}
+
+/// The volumes of an APFS container, each followed by its snapshots where
+/// they can be read (a locked volume's cannot). The volume table lists them
+/// at the evidence root.
+pub(crate) fn apfs_contained_volumes(
     image: &Arc<EvidenceSession>,
     partition: &Partition,
-) -> Result<Vec<FsNode>> {
+) -> Result<Vec<ApfsContained>> {
     let parent_id = format!("part:{}", partition.id);
     let (main, tier2) = open_members(Arc::clone(image), partition)?;
     let container_offset = main.base_offset;
@@ -300,7 +307,16 @@ pub(crate) fn apfs_browse_nodes(
         let volume_index = info.index;
         let can_read_snapshots = info.num_snapshots > 0
             && (!info.encrypted || image.apfs_key(container_offset, volume_index).is_some());
-        nodes.push(apfs_volume_node(partition.id, &parent_id, info));
+        let name = info.name.clone();
+        let size = info.allocated_size;
+        let locked = info.encrypted && image.apfs_key(container_offset, volume_index).is_none();
+        nodes.push(ApfsContained {
+            node: apfs_volume_node(partition.id, &parent_id, info),
+            name,
+            snapshot: false,
+            size,
+            locked,
+        });
         if !can_read_snapshots {
             continue;
         }
@@ -322,22 +338,28 @@ pub(crate) fn apfs_browse_nodes(
                         snapshot_xid: Some(xid),
                     };
                     let name = format!("APFS_{volume_index}_snapshot_{xid}_{}", snapshot.name);
-                    nodes.push(FsNode {
-                        id: format!("{}:", source.cache_key()),
-                        name: crate::core::common::navigation_name::volume_name(&name),
-                        parent_id: Some(parent_id.clone()),
-                        kind: NodeKind::Dir,
+                    nodes.push(ApfsContained {
+                        node: FsNode {
+                            id: format!("{}:", source.cache_key()),
+                            name: crate::core::common::navigation_name::volume_name(&name),
+                            parent_id: Some(parent_id.clone()),
+                            kind: NodeKind::Dir,
+                            size: 0,
+                            deleted: false,
+                            inode: None,
+                            timestamps: apfs_timestamps(
+                                snapshot.create_time,
+                                0,
+                                snapshot.change_time,
+                                0,
+                            ),
+                            link_target: None,
+                            has_snapshot: false,
+                        },
+                        name: snapshot.name,
+                        snapshot: true,
                         size: 0,
-                        deleted: false,
-                        inode: None,
-                        timestamps: apfs_timestamps(
-                            snapshot.create_time,
-                            0,
-                            snapshot.change_time,
-                            0,
-                        ),
-                        link_target: None,
-                        has_snapshot: false,
+                        locked: false,
                     });
                 }
             }
@@ -809,16 +831,37 @@ mod tests {
             crate::core::filesystem::tree::fs_tree::children_for_image(&session, "")
                 .unwrap()
                 .into_iter()
-                .map(|node| node.id)
+                .filter(|node| !node.id.starts_with("diskgap:"))
+                .map(|node| (node.id, node.name))
                 .collect();
-        assert_eq!(roots, vec!["part:0", "unsupported:1"]);
+        // The container's volumes, then its snapshot, are listed beside the
+        // two member partitions.
+        let entry = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+        assert_eq!(
+            roots,
+            vec![
+                entry("part:0", "p0"),
+                entry("unsupported:1", "p1"),
+                entry("apfs:part:0:0:", "p2"),
+                entry("apfs:part:0:2:", "p3"),
+                entry("apfs:part:0:0@5:", "p4"),
+            ]
+        );
+        // A snapshot and a member device are not file systems of their own.
         let volumes = crate::core::filesystem::fs_all::FsAll::for_image(&session);
-        assert_eq!(volumes.entries().len(), 1);
+        assert_eq!(
+            volumes
+                .entries()
+                .iter()
+                .map(|entry| entry.volume_key.as_str())
+                .collect::<Vec<_>>(),
+            ["part:0", "apfs:part:0:0:", "apfs:part:0:2:"]
+        );
         for member in ["part:1", "unsupported:1"] {
             let error =
                 crate::core::filesystem::tree::fs_tree::children_for_image(&session, member)
                     .unwrap_err();
-            assert!(format!("{error:#}").contains("part:0"), "{error:#}");
+            assert!(format!("{error:#}").contains("分区 0"), "{error:#}");
         }
         for partition in &session.partitions {
             assert_eq!(partition.kind, PartitionKind::ApfsContainer);
@@ -893,13 +936,28 @@ mod tests {
         );
 
         use crate::core::filesystem::tree::fs_tree::FsSession;
+        use crate::core::filesystem::volume_table::{volume_table, VolumeRole};
         let mut fs = FsSession::new(&session);
-        let root_nodes = fs.children(&format!("part:{}", partition.id)).unwrap();
+        // The snapshot is a volume of its own, listed at the evidence root
+        // after the volume it was taken of; the container keeps its free space.
+        let root_nodes = fs.children("").unwrap();
+        let snapshot_id = format!("apfs:part:{}:0@5:", partition.id);
         let snapshot = root_nodes
             .iter()
-            .find(|node| node.name.ends_with("snap-one"))
+            .find(|node| node.id == snapshot_id)
             .unwrap();
-        assert_eq!(snapshot.id, format!("apfs:part:{}:0@5:", partition.id));
+        let table = volume_table(&session);
+        let listed = table.by_key(&snapshot.id).unwrap();
+        assert_eq!(listed.role, VolumeRole::ApfsSnapshot);
+        assert_eq!(listed.title.as_deref(), Some("snap-one"));
+        assert_eq!(listed.container, Some(u32::from(partition.id)));
+        let volume_number = table.by_key(&root).unwrap().number;
+        assert!(listed.number > volume_number);
+        assert!(fs
+            .children(&format!("part:{}", partition.id))
+            .unwrap()
+            .iter()
+            .all(|node| node.id.starts_with("unalloc:")));
         let snapshot_nodes = fs.children(&snapshot.id).unwrap();
         let historical = snapshot_nodes
             .iter()

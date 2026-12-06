@@ -117,8 +117,8 @@ pub enum Command {
     /// Open, list, inspect, hash, export, and remove evidence.
     #[command(about = "检材：打开、列出、查看、哈希、导出与移除")]
     Evidence(evidence::EvidenceArgs),
-    /// Show evidence partitions and volumes with filesystem, encryption, and index status.
-    #[command(about = "检材中的分区与卷：文件系统、加密与索引状态")]
+    /// Show the volume table: every volume (`p<N>`) with its file system, mounts, container, encryption and index status.
+    #[command(about = "检材的卷 p<N>：文件系统、挂载、所在容器、加密与索引状态")]
     Volumes(browse::VolumesArgs),
     /// List a directory.
     #[command(about = "列出目录")]

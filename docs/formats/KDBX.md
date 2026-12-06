@@ -52,7 +52,7 @@ CLI 用 `inspect` 读取，按签名或 `.kdbx` 扩展名识别，也可用 `--a
 `--password @文件`（或 `-`、终端输入）、`--keyfile <主机文件>`、`--transformed-key @文件` 解密并输出完整数据库报告：
 
 ```powershell
-lovelycarve-cli -C "<案件目录>" inspect /<别名>/<卷>/Users/alice/Documents/Database.kdbx --password @pw.txt --keyfile "<密钥文件路径>"
+lovelycarve-cli -C "<案件目录>" inspect /<别名>/p<N>/Users/alice/Documents/Database.kdbx --password @pw.txt --keyfile "<密钥文件路径>"
 ```
 
 后端命令 `fs_kdbx_header`、`fs_kdbx_open`、`fs_kdbx_attachment` 也可经 `rpc` 调用。凭据错误的错误码为 `invalidInput`，损坏为

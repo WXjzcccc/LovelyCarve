@@ -15,8 +15,8 @@ use crate::core::{
     filesystem::{
         evidence_session::EvidenceSession,
         fs_all::{directory_root, FsAll},
-        fs_dispatch,
         tree::fs_tree::{FsNode, FsSession, NodeKind},
+        volume_table::{volume_key_of_node, volume_table},
     },
 };
 
@@ -35,15 +35,7 @@ pub(super) struct Detection {
 
 impl Detection {
     pub fn select(&self, node: Option<&str>, strict: bool) -> Result<Selection, CliError> {
-        let volume = node.and_then(fs_dispatch::volume_root_key).map(|key| {
-            if let Some(index) = key.find("lvm:") {
-                key[index..].to_owned()
-            } else if let Some(index) = key.find("part:") {
-                key[index..].to_owned()
-            } else {
-                key
-            }
-        });
+        let volume = node.and_then(volume_key_of_node);
         let local: Vec<_> = self
             .candidates
             .iter()
@@ -98,7 +90,9 @@ impl Detection {
     }
 }
 
-pub(super) fn detect(image: Option<&Arc<EvidenceSession>>) -> Detection {
+/// The time zones the systems of `image` configure. Their files are named
+/// by address, below the evidence `alias` when it is known.
+pub(super) fn detect(image: Option<&Arc<EvidenceSession>>, alias: Option<&str>) -> Detection {
     let mut result = Detection::default();
     let Some(image) = image else {
         return result;
@@ -110,6 +104,20 @@ pub(super) fn detect(image: Option<&Arc<EvidenceSession>>) -> Detection {
         return result;
     }
     let mut session = FsSession::new(image);
+    // Volumes are named by their addresses, as the evidence root lists them;
+    // a folder or an archive is the evidence itself.
+    let table = volume_table(image);
+    let shown = |key: &str| {
+        let volume = table.by_key(key).map(|volume| volume.name().to_owned());
+        match (alias, volume) {
+            (Some(alias), _) if key == crate::core::filesystem::fs_all::ROOT_VOLUME_KEY => {
+                format!("/{alias}")
+            }
+            (Some(alias), Some(name)) => format!("/{alias}/{name}"),
+            (Some(alias), None) => format!("/{alias}/@{key}"),
+            (None, name) => name.unwrap_or_else(|| key.to_owned()),
+        }
+    };
     for entry in FsAll::for_image(image).entries() {
         if !matches!(
             entry.kind,
@@ -121,9 +129,10 @@ pub(super) fn detect(image: Option<&Arc<EvidenceSession>>) -> Detection {
             Ok(root) => root,
             Err(error) => {
                 result.unresolved_volumes.insert(entry.volume_key.clone());
-                result
-                    .warnings
-                    .push(format!("{} 时区目录不可访问：{error}", entry.volume_key));
+                result.warnings.push(format!(
+                    "{} 时区目录不可访问：{error}",
+                    shown(&entry.volume_key)
+                ));
                 continue;
             }
         };
@@ -141,7 +150,7 @@ pub(super) fn detect(image: Option<&Arc<EvidenceSession>>) -> Detection {
                         result.unresolved_volumes.insert(entry.volume_key.clone());
                         result.warnings.push(format!(
                             "{} 子卷候选超过 32 个，请明确指定时区",
-                            entry.volume_key
+                            shown(&entry.volume_key)
                         ));
                     } else {
                         roots.extend(
@@ -153,22 +162,23 @@ pub(super) fn detect(image: Option<&Arc<EvidenceSession>>) -> Detection {
                 }
                 Err(error) => {
                     result.unresolved_volumes.insert(entry.volume_key.clone());
-                    result
-                        .warnings
-                        .push(format!("{} 时区子卷不可访问：{error}", entry.volume_key));
+                    result.warnings.push(format!(
+                        "{} 时区子卷不可访问：{error}",
+                        shown(&entry.volume_key)
+                    ));
                 }
             }
         }
         for (root, prefix) in roots {
-            match probe(&mut session, &root, &entry.volume_key, &prefix) {
+            let place = format!("{}{prefix}", shown(&entry.volume_key));
+            match probe(&mut session, &root, &entry.volume_key, &place) {
                 Ok(Some(candidate)) => result.candidates.push(candidate),
                 Ok(None) => {}
                 Err(error) => {
                     result.unresolved_volumes.insert(entry.volume_key.clone());
-                    result.warnings.push(format!(
-                        "{}{prefix} 时区配置无法读取：{error}",
-                        entry.volume_key
-                    ));
+                    result
+                        .warnings
+                        .push(format!("{place} 时区配置无法读取：{error}"));
                 }
             }
         }
@@ -275,19 +285,20 @@ fn read(session: &mut FsSession<'_>, node: &FsNode, cap: usize) -> anyhow::Resul
     Ok(bytes)
 }
 
+/// The time zone the system at `root` of `volume` configures; `place` names
+/// that root for people (`/srv/p3`, `/srv/p3/@`).
 fn probe(
     session: &mut FsSession<'_>,
     root: &str,
     volume: &str,
-    prefix: &str,
+    place: &str,
 ) -> anyhow::Result<Option<Selection>> {
     let mut warnings = Vec::new();
     if let Some(node) = lookup(session, root, "etc/localtime")? {
         if let Some(target) = &node.link_target {
             if let Some((_, name)) = target.split_once("zoneinfo/") {
                 if let Ok(mut selection) = Selection::configured(name, "evidenceLocaltimeLink") {
-                    selection.configuration =
-                        Some(format!("{volume}{prefix}/etc/localtime -> {target}"));
+                    selection.configuration = Some(format!("{place}/etc/localtime -> {target}"));
                     selection.volume_key = Some(volume.into());
                     // The original TZif takes precedence over the bundled rules.
                     // Only use the conventional zoneinfo tree within this root.
@@ -328,7 +339,7 @@ fn probe(
                     return Ok(Some(Selection {
                         zone: format!("TZif:sha256:{digest}"),
                         source: "evidenceTzif".into(),
-                        configuration: Some(format!("{volume}{prefix}/etc/localtime")),
+                        configuration: Some(format!("{place}/etc/localtime")),
                         volume_key: Some(volume.into()),
                         warnings,
                         timezone,
@@ -376,7 +387,7 @@ fn probe(
                     candidates.push(Selection {
                         zone,
                         source: "evidenceConfiguration".into(),
-                        configuration: Some(format!("{volume}{prefix}/{path}")),
+                        configuration: Some(format!("{place}/{path}")),
                         volume_key: Some(volume.into()),
                         warnings: vec![],
                         timezone,
@@ -391,7 +402,7 @@ fn probe(
             .iter()
             .any(|candidate| candidate.zone != selected.zone)
         {
-            anyhow::bail!("{volume}{prefix} 的时区配置相互冲突");
+            anyhow::bail!("{place} 的时区配置相互冲突");
         }
         selected.warnings.extend(warnings);
         Ok(Some(selected))

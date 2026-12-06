@@ -116,7 +116,7 @@ $caseDir = 'D:\cases\demo'
 lovelycarve-cli case new $caseDir --open
 lovelycarve-cli -C $caseDir evidence add 'D:\evidence\disk.E01' --as disk --wait
 lovelycarve-cli -C $caseDir ls /disk --json
-lovelycarve-cli -C $caseDir tree /disk/part:0 --depth 2
+lovelycarve-cli -C $caseDir tree /disk/p0 --depth 2
 lovelycarve-cli -C $caseDir case close
 ```
 

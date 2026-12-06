@@ -96,9 +96,9 @@ pub(super) fn for_each_source(
         let index = volume_index::open(&volume.index)?;
         indexes.push((volume, index));
     }
-    // A partition scope names volume indexes by their key. A partition's index
-    // holds the logical volumes inside it, so `part:N` covers them; one logical
-    // volume alone is a tree-node scope, its subtree in that index.
+    // A volume scope names volume indexes by their key. Every logical volume
+    // and APFS volume has an index of its own, named by its own key; the
+    // partition that holds them has none.
     let in_scope = |volume_key: &str| {
         options.scope.partitions.is_empty()
             || options

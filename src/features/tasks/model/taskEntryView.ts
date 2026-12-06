@@ -42,9 +42,10 @@ export function builtinTaskTitle(kind: BackendTaskKind, tr: Translator = sourceT
   }
 }
 
-/** A volume key as the file tree names it. */
-function volumeLabel(volumeKey: VolumeKey, tr: Translator, label?: string): string {
-  const partition = /^part:(\d+)$/.exec(volumeKey)?.[1];
+/** A volume as the file tree names it: 分区 N, by the number the task reports (`labels.volume`) or
+ *  else the one a partition's key carries. */
+function volumeLabel(volumeKey: VolumeKey, tr: Translator, number?: string, label?: string): string {
+  const partition = number ?? /^part:(\d+)$/.exec(volumeKey)?.[1];
   if (partition !== undefined) return tr("分区 {0}{1}", { 0: partition, 1: label ? ` · ${label}` : '' });
   return volumeKey === 'root' ? tr("根目录") : volumeKey;
 }
@@ -57,9 +58,9 @@ export function builtinSubject(entry: BuiltinTaskEntry, tr: Translator = sourceT
   switch (entry.kind) {
     case 'volumeSnapshot':
     case 'sessionSnapshot':
-      return subject[0] ? volumeLabel(subject[0], tr) : '';
+      return subject[0] ? volumeLabel(subject[0], tr, labels.volume) : '';
     case 'encryptedVolumeUnlock': {
-      const target = subject[0] ? volumeLabel(subject[0], tr, subject[1]) : tr("整个镜像 / 容器");
+      const target = subject[0] ? volumeLabel(subject[0], tr, labels.volume, subject[1]) : tr("整个镜像 / 容器");
       const scheme = labels.scheme ? SCHEME_LABEL[labels.scheme] ?? labels.scheme : '';
       return [scheme, target].filter(Boolean).join(' · ');
     }

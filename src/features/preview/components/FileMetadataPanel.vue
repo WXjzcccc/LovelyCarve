@@ -6,7 +6,7 @@
       <FileDetailFields :fields="[
         { label: tr('路径'), value: fullPath, copyable: true },
         { label: tr('扩展名'), value: extension, mono: true },
-        { label: tr('大小'), value: node.kind === 'dir' && !/^(part:|lvm:)/.test(node.id) ? '—' : formatBytes(node.size), mono: true },
+        { label: tr('大小'), value: node.kind === 'dir' && !/^(part:\d+|lvm:\d+:\d+|apfs:part:\d+:[^:]+:)$/.test(node.id) ? '—' : formatBytes(node.size), mono: true },
         ...(node.link_target ? [{ label: tr('链接指向'), value: node.link_target, copyable: true }] : []),
       ]" />
     </FileDetailSection>

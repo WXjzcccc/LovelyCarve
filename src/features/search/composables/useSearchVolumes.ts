@@ -1,22 +1,30 @@
-import { onScopeDispose, ref, shallowRef, watch } from 'vue';
-import { fsChildren } from '../../../lib/ipc/fs/query';
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
+import { tr } from '../../../composables/useLocale';
+import { fsVolumes } from '../../../lib/ipc/fs/query';
+import type { FsVolume } from '../../../lib/ipc/fs/types';
 import type { ImageId } from '../../../lib/ipc/ids';
+import { volumeKeyLabel, volumeLabel } from '../../../lib/models/volumeNames';
 
-/** A volume a search can be limited to: a partition of the evidence. */
+/** A volume a search can be limited to: one with an index of its own. */
 export interface SearchVolume {
   key: string;
   name: string;
   size: number;
 }
 
-/** The partitions of the evidence, read once when first needed and again for another evidence. */
+/** The volume table of the evidence, read once when first needed and again for another evidence. */
 export function useSearchVolumes(options: { imageId: () => ImageId }) {
-  const volumes = shallowRef<SearchVolume[]>([]);
+  const table = shallowRef<FsVolume[]>([]);
   const loading = ref(false);
   const failed = ref('');
   let loaded = false;
   let generation = 0;
   let disposed = false;
+
+  /** The volumes with an index of their own: partitions with a file system, logical and APFS volumes. */
+  const volumes = computed<SearchVolume[]>(() => table.value
+    .filter(volume => volume.indexed)
+    .map(volume => ({ key: volume.volume_key, name: volumeLabel(volume, tr), size: volume.size })));
 
   async function ensure() {
     if (loaded || loading.value || disposed) return;
@@ -25,11 +33,9 @@ export function useSearchVolumes(options: { imageId: () => ImageId }) {
     loading.value = true;
     failed.value = '';
     try {
-      const children = await fsChildren({ imageId, parentId: 'root' });
+      const listed = await fsVolumes({ imageId });
       if (disposed || captured !== generation) return;
-      volumes.value = children
-        .filter(node => node.id.startsWith('part:'))
-        .map(node => ({ key: node.id, name: node.name, size: node.size }));
+      table.value = listed;
       loaded = true;
     } catch (error) {
       if (!disposed && captured === generation) failed.value = String(error);
@@ -38,9 +44,9 @@ export function useSearchVolumes(options: { imageId: () => ImageId }) {
     }
   }
 
-  /** How a condition chip names a volume: its name, else its key. */
+  /** How a condition chip, a facet or a footer names a volume key: 分区 N with the volume's title. */
   function labelOf(key: string): string {
-    return volumes.value.find(volume => volume.key === key)?.name || key;
+    return volumeKeyLabel(key, table.value, tr);
   }
 
   watch(options.imageId, () => {
@@ -48,7 +54,7 @@ export function useSearchVolumes(options: { imageId: () => ImageId }) {
     loaded = false;
     loading.value = false;
     failed.value = '';
-    volumes.value = [];
+    table.value = [];
   }, { flush: 'sync' });
   onScopeDispose(() => { disposed = true; generation += 1; });
 

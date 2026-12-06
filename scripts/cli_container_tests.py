@@ -116,9 +116,9 @@ def test_containers(cli, root):
         output = root / ("gzip-read" + suffix + ".txt")
         rows = cli.results([
             add(compressed),
-            request("children", "ls", "/ev/tar:"),
+            request("children", "ls", "/ev"),
             request("read", "cat", second, output=output),
-            request("digest", "hash", "/ev/tar:/second.txt", "--algo", "sha256"),
+            request("digest", "hash", "/ev/second.txt", "--algo", "sha256"),
             request("wait", "tasks", "wait"),
             request("close", "evidence", "close", ALIAS),
         ])
@@ -219,8 +219,8 @@ def test_encryption(cli, root):
     hello = b"LovelyCarve encrypted evidence fixture.\n"
     password = secret(root, "password.txt", "lovelycarve-test")
     fixtures = [
-        ("luks1.img", ["--scheme", "luks"], "/ev/unsupported:0"),
-        ("luks2.img", ["--scheme", "luks"], "/ev/unsupported:0"),
+        ("luks1.img", ["--scheme", "luks"], "/ev/p0"),
+        ("luks2.img", ["--scheme", "luks"], "/ev/p0"),
         ("veracrypt.hc", ["--scheme", "veracrypt", "--pim", "1"], "/ev"),
         # The hidden header opens without asking for it, as VeraCrypt mounts it.
         ("hidden.hc", ["--scheme", "veracrypt", "--pim", "1"], "/ev"),
@@ -235,8 +235,8 @@ def test_encryption(cli, root):
             add(ENCRYPTED / filename),
             request("unlock", "unlock", target, *scheme, "--password", password, "--new-image", "--as", "plain"),
             request("again", "evidence", "add", {"$ref": "unlock#/image/path"}),
-            request("files", "ls", "/plain/part:0"),
-            request("read", "cat", "/plain/part:0/HELLO.TXT", output=exported_file),
+            request("files", "ls", "/plain/p0"),
+            request("read", "cat", "/plain/p0/HELLO.TXT", output=exported_file),
             export_evidence("export", "plain", exported_plain, "--strict"),
             request("close", "evidence", "close", ALIAS),
             request("remaining", "evidence", "ls"),
@@ -269,15 +269,15 @@ def test_encryption(cli, root):
             request("evidence", "evidence", "ls"),
             request("wait", "tasks", "wait"),
             request("indexes", "index", "ls"),
-            request("read", "cat", "/ev/part:0/HELLO.TXT", output=attached_file),
+            request("read", "cat", "/ev/p0/HELLO.TXT", output=attached_file),
             export_evidence("raw", ALIAS, attached_raw, "--strict"),
             export_evidence("plaintext", ALIAS, attached_plain, "--strict", "--unlocked"),
         ], "-C", case)
         unlocked = rows["unlock"]
-        assert unlocked["path"] == "/ev/part:0" and unlocked["volumeKey"] == "part:0", unlocked
+        assert unlocked["path"] == "/ev/p0" and unlocked["volumeKey"] == "part:0", unlocked
         assert unlocked["image"]["id"] == opened(rows)["id"] and unlocked["image"]["unlockedPartitions"] == [{"id": 0, "scheme": scheme[1]}], unlocked
         assert len(rows["evidence"]["items"]) == 1, "unlocking in place created another evidence item"
-        assert any(index["address"] == "/ev/part:0" and index["state"] == "ready" for index in rows["indexes"]["items"]), rows["indexes"]
+        assert any(index["address"] == "/ev/p0" and index["state"] == "ready" for index in rows["indexes"]["items"]), rows["indexes"]
         assert attached_file.read_bytes() == hello
         assert attached_raw.read_bytes() == (ENCRYPTED / filename).read_bytes(), "source export changed after unlock"
         converted = attached_plain.read_bytes()
@@ -299,23 +299,23 @@ def test_encryption(cli, root):
     result, rows = cli.batch([
         add(encrypted),
         request("locked", "volumes", ALIAS),
-        request("unlock", "unlock", "/ev/part:0", "--password", secret(root, "bde.txt", "bde-TEST")),
-        request("status", "encryption", "/ev/part:0"),
+        request("unlock", "unlock", "/ev/p0", "--password", secret(root, "bde.txt", "bde-TEST")),
+        request("status", "encryption", "/ev/p0"),
         request("unlocked", "volumes", ALIAS),
         export_evidence("export", ALIAS, decrypted, "--unlocked"),
     ])
     rows = {row["id"]: row.get("result", row) for row in rows}
     unlocked = rows["unlock"]
     assert all("error" not in row for row in rows.values()), rows
-    assert unlocked["scheme"] == "bitlocker" and unlocked["path"] == "/ev/part:0" and unlocked["volumeKey"] == "part:0", unlocked
+    assert unlocked["scheme"] == "bitlocker" and unlocked["path"] == "/ev/p0" and unlocked["volumeKey"] == "part:0", unlocked
     assert unlocked["cipher"] == "BitLocker AES-128-CBC + diffuser" and "recoveryPassword" not in unlocked, unlocked
     assert unlocked["image"]["unlockedPartitions"] == [{"id": 0, "scheme": "bitlocker"}], unlocked
     assert rows["status"]["scheme"] == "bitlocker" and rows["status"]["unlocked"] is True, rows["status"]
     assert rows["status"]["metadata"]["encryptionMethod"] == 0x8000, rows["status"]
     for key, state in [("locked", "locked"), ("unlocked", "unlocked")]:
         assert rows[key]["items"][0]["encryption"] == {"scheme": "bitlocker", "state": state}, rows[key]
-    assert rows["locked"]["items"][0]["path"] == "/ev/unsupported:0", rows["locked"]
-    assert rows["unlocked"]["items"][0]["path"] == "/ev/part:0", rows["unlocked"]
+    assert rows["locked"]["items"][0]["path"] == "/ev/p0", rows["locked"]
+    assert rows["unlocked"]["items"][0]["path"] == "/ev/p0", rows["unlocked"]
     assert "bde-TEST" not in result.stdout + result.stderr
     assert decrypted.stat().st_size == encrypted.stat().st_size
     with decrypted.open("rb") as stream:
@@ -346,15 +346,15 @@ def test_encryption(cli, root):
         decrypted = root / f"bde-{method:04x}-{sector_size}-plain.bin"
         rows = cli.results([
             add(encrypted),
-            request("metadata", "encryption", "/ev/part:0"),
-            request("unlock", "unlock", "/ev/part:0", *credential),
+            request("metadata", "encryption", "/ev/p0"),
+            request("unlock", "unlock", "/ev/p0", *credential),
             export_evidence("export", ALIAS, decrypted, "--unlocked"),
         ])
         metadata = rows["metadata"]["metadata"]
         assert metadata["encryptionMethod"] == method and metadata["bytesPerSector"] == sector_size, metadata
         assert metadata["protectorTypes"] == [0, 0x0200], metadata
         unlocked = rows["unlock"]
-        assert unlocked["scheme"] == "bitlocker" and unlocked["path"] == "/ev/part:0", unlocked
+        assert unlocked["scheme"] == "bitlocker" and unlocked["path"] == "/ev/p0", unlocked
         assert unlocked["encryptionSectorSize"] == sector_size and "recoveryPassword" not in unlocked, unlocked
         plain = bytearray((index * 7 + 19) % 256 for index in range(sector_size))
         plain[3:11] = b"NTFS    "
@@ -370,8 +370,9 @@ def test_encryption(cli, root):
 
 def test_native_apfs(cli, root, fixtures):
     source = fixtures / "dfvfs-apfs-encrypted.img"
-    part = "/ev/part:0"
-    volume_path = f"{part}/APFS_0_SingleVolume"
+    part = "/ev/p0"
+    # The container's only volume is numbered after the last partition.
+    volume_path = "/ev/p1"
     prefix = "apfs:part:0:0:"
     file = node(ALIAS, path_id(prefix, "/a_directory/another_file"))
     credential = secret(root, "apfs-password.txt", "apfs-TEST")
@@ -429,7 +430,8 @@ def test_native_apfs(cli, root, fixtures):
     assert rows["range"] == {"encoding": "hex", "data": plain[5:16].hex()}, rows["range"]
     assert file_output.read_bytes() == plain
     assert raw_output.read_bytes() == source.read_bytes()
-    assert any(item["address"] == part and item["state"] == "ready" for item in rows["indexes"]["items"]), rows["indexes"]
+    # The APFS volume has an index of its own; its container has none.
+    assert any(item["address"] == volume_path and item["state"] == "ready" for item in rows["indexes"]["items"]), rows["indexes"]
     assert "apfs-TEST" not in result.stdout + result.stderr
     cli.run("case", "rm", case, "-y")
     print("CLI native APFS tests passed: volume and slot addresses, volumes state, key lifetime, file bytes, export, index and unchanged source")

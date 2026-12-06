@@ -416,11 +416,12 @@ fn read(source: &ResultSource, command: ResultsCommand) -> Result<Output, CliErr
             };
             let files = source::file_fields(&detail.columns);
             let mut value = serde_json::to_value(&detail)?;
+            let names = source.names(&image_id);
             if let Some(sources) = value.pointer_mut("/record/sources") {
-                address_sources(sources, &alias);
+                address_sources(sources, &alias, &names);
             }
             if let Some(values) = value.pointer_mut("/record/values") {
-                source::address_file_values(values, &files, &alias);
+                source::address_file_values(values, &files, &alias, &names);
             }
             Ok(Output::json(value))
         }
@@ -614,10 +615,11 @@ fn read_rows(source: &ResultSource, rows: &RowsArgs) -> Result<Output, CliError>
     let files = source::file_fields(&current.columns);
     let mut value = serde_json::to_value(&current)?;
     value["evidence"] = json!(alias);
+    let names = source.names(&image_id);
     if let Some(items) = value["items"].as_array_mut() {
         for item in items {
-            address_sources(&mut item["sources"], &alias);
-            source::address_file_values(&mut item["values"], &files, &alias);
+            address_sources(&mut item["sources"], &alias, &names);
+            source::address_file_values(&mut item["values"], &files, &alias, &names);
         }
     }
     Ok(Output::json(value))

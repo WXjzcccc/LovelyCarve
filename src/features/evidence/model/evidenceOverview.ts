@@ -2,6 +2,7 @@ import { sourceText, type Translator } from '../../../i18n/translate';
 import type { ImageInfo, DiskPartition, EwfHeaderDate } from '../../../lib/ipc/image';
 import { formatBinaryBytes as formatBytes, formatEpochSeconds } from '../../../utils/format';
 import { KIND_LABELS } from '../../../lib/models/filesystemLabels';
+import { volumeLabel } from '../../../lib/models/volumeNames';
 export { formatBytes, KIND_LABELS };
 
 /** Shared evidence heading and workspace tab name; keep RAID session identities in details. */
@@ -36,11 +37,10 @@ export const SCHEME_LABELS: Record<string, string> = {
 };
 
 
+/** A partition as the evidence root names it (`p<N>` is 分区 N), with its label. Its type shows in a
+ *  badge and its geometry in the start-sector column. */
 export function partitionTitle(p: { id: number; kind: string; start_lba: number; label: string | null }, tr: Translator = sourceText): string {
-  if (p.label) return p.label;
-  // Match fs_tree.rs::partition_name by keeping only the partition number. Present type in a badge
-  // and geometry in the start-sector column.
-  return tr("分区 {0}", { 0: p.id });
+  return volumeLabel({ number: p.id, title: p.label }, tr);
 }
 
 /** The starting-sector tooltip shows full bounds, length, and byte offset. */

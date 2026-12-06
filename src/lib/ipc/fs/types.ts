@@ -8,6 +8,33 @@ export interface DockerIndexStatus {
   entryCount: number;
 }
 
+/** What a volume of the volume table is. */
+export type FsVolumeRole = 'partition' | 'logical_volume' | 'apfs_volume' | 'apfs_snapshot';
+
+/** One volume of an evidence item, corresponding to the backend's `VolumeView`. */
+export interface FsVolume {
+  /** `N` of `p<N>`, from 0. */
+  number: number;
+  /** `p<N>`, the name the evidence root lists it under. */
+  name: string;
+  node_id: NodeId;
+  volume_key: VolumeKey;
+  role: FsVolumeRole;
+  /** `ext4`, `lvm`, `apfs`, `apfscontainer`, `bitlocker`, … */
+  filesystem: string;
+  size: number;
+  /** The name its own metadata gives it: a partition label, a volume group, a logical or APFS
+   *  volume name. */
+  title: string | null;
+  /** The number of the volume that holds it. */
+  container: number | null;
+  /** A member device of a multi-device file system: the number of the volume that opens it. */
+  member_of: number | null;
+  browsable: boolean;
+  /** Whether it gets an index of its own. */
+  indexed: boolean;
+}
+
 export interface FsNode {
   id: NodeId;
   name: string;

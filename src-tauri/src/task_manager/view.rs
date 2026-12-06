@@ -143,6 +143,9 @@ pub enum TaskLabel {
     Item,
     /// Published analysis run for the task's result link.
     RunId,
+    /// The number of the volume a task works on in its evidence (`N` of
+    /// `p<N>`).
+    Volume,
 }
 
 /// A yes-or-no fact about a task's result.

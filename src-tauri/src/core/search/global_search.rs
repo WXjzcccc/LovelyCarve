@@ -6,11 +6,11 @@
 //! [`global_search_store`] for server-side paging and report progress by callback.
 //!
 //! - **Scope**: files come from the current index of each volume the ledger
-//!   records (opened read-only; published indexes never change). A partition
-//!   scope selects indexes by their volume key; an LVM partition's index holds
-//!   its logical volumes, which never get an index of their own. A tag scope
-//!   takes the nodes `tag_store` tags with a selected tag; a tree-node scope
-//!   resolves a directory (a logical volume's root included) to the
+//!   records (opened read-only; published indexes never change). A volume
+//!   scope selects indexes by their volume key; every logical volume and APFS
+//!   volume has an index of its own, and the partition holding them has none.
+//!   A tag scope takes the nodes `tag_store` tags with a selected tag; a
+//!   tree-node scope resolves a directory to the
 //!   half-open `full_path_low` prefix subtree on the index that holds it,
 //!   like the flat file list's Subtree scope. The summary names the volumes in
 //!   scope without a complete index: files of theirs are not searched.

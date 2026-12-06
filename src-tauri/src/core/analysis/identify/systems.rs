@@ -28,9 +28,7 @@ use crate::core::{
         fstab::{self, DeviceSpec},
         ios_layout::IosData,
         os_detect::{self, DetectedOs, OsFamily},
-        os_detect_adapters::{
-            apfs_roots, supports_os_detect, Fingerprint, MAX_NESTED_SYSTEM_ROOTS,
-        },
+        os_detect_adapters::{supports_os_detect, Fingerprint, MAX_NESTED_SYSTEM_ROOTS},
         win_drive_letters,
     },
     evidence::partitions::PartitionKind,
@@ -39,6 +37,7 @@ use crate::core::{
         fs_all::{directory_root, FsAll, FsEntry, ROOT_VOLUME_KEY},
         tree::fs_tree::{self, NodeKind},
         volume_identity::{self, VolumeIdentity},
+        volume_table::volume_table,
         volumes::lvm::LvmVolume,
     },
 };
@@ -56,7 +55,7 @@ pub struct DetectedSystem {
     pub family: String,
     pub product: String,
     pub version: Option<String>,
-    /// `Kali GNU/Linux 2024.1 · part:2`.
+    /// `Kali GNU/Linux 2024.1 · p2`: the volume as the evidence root names it.
     pub label: String,
     /// Volume key of the system volume.
     pub root: String,
@@ -106,6 +105,8 @@ pub fn discover(image: &Arc<EvidenceSession>) -> Vec<DetectedSystem> {
             .filter(|entry| !entry.volume_key.starts_with("host-docker:")),
     );
     let mut context = MountContext::new(image, &volumes);
+    let table = volume_table(image);
+    let name_of = |key: &str| table.by_key(key).map(|volume| volume.name().to_owned());
     let mut systems: Vec<DetectedSystem> = found
         .into_iter()
         .map(|(entry, node, node_path, detected)| {
@@ -128,36 +129,49 @@ pub fn discover(image: &Arc<EvidenceSession>) -> Vec<DetectedSystem> {
                 | OsFamily::DingTalk
                 | OsFamily::Dji => {}
             }
-            describe(detected, entry.volume_key.clone(), &node_path, mounts)
+            let name = name_of(&entry.volume_key);
+            describe(detected, entry.volume_key.clone(), name, &node_path, mounts)
         })
         .collect();
-    systems.extend(
-        ios.into_systems(image)
-            .into_iter()
-            .map(|system| describe(system.detected, system.root, &system.place, system.mounts)),
-    );
+    systems.extend(ios.into_systems(image).into_iter().map(|system| {
+        let name = name_of(&system.root);
+        describe(
+            system.detected,
+            system.root,
+            name,
+            &system.place,
+            system.mounts,
+        )
+    }));
     systems
 }
 
-/// The system detected at `path` of volume `root`.
+/// The system detected at `path` of volume `root`, which the evidence root
+/// lists as `name`. Its ID names the volume by key, which does not change;
+/// its label as people read it, by name.
 fn describe(
     detected: DetectedOs,
     root: String,
+    name: Option<String>,
     path: &str,
     mounts: Vec<SystemMount>,
 ) -> DetectedSystem {
     let family = family_name(detected.family);
-    let place = if path.is_empty() {
-        root.clone()
-    } else {
-        format!("{root}/{path}")
+    let at = |volume: &str| {
+        if path.is_empty() {
+            volume.to_owned()
+        } else {
+            format!("{volume}/{path}")
+        }
     };
+    let place = at(&root);
+    let shown = name.as_deref().map_or_else(|| place.clone(), at);
     let product = detected.product_name;
     let label = match &detected.version {
         Some(version) if !product.contains(version.as_str()) => {
-            format!("{product} {version} · {place}")
+            format!("{product} {version} · {shown}")
         }
-        Some(_) | None => format!("{product} · {place}"),
+        Some(_) | None => format!("{product} · {shown}"),
     };
     DetectedSystem {
         id: format!("{family}@{place}"),
@@ -198,6 +212,11 @@ fn detect_volume(
     image: &Arc<EvidenceSession>,
     entry: &FsEntry,
 ) -> Vec<(String, String, DetectedOs)> {
+    // An APFS container holds no files of its own: each of its volumes is an
+    // entry of its own.
+    if entry.kind == PartitionKind::ApfsContainer && entry.volume_key.starts_with("part:") {
+        return Vec::new();
+    }
     let root = match directory_root(image, &entry.volume_key) {
         Ok(root) => root,
         Err(error) => {
@@ -205,39 +224,24 @@ fn detect_volume(
             return Vec::new();
         }
     };
-    let apfs_container = entry.kind == PartitionKind::ApfsContainer;
-    if !apfs_container {
-        let at_root = Fingerprint::new(Arc::clone(image), root.clone());
-        if let Some(detected) = os_detect::detect(&at_root).into_iter().next() {
-            return vec![(root, String::new(), detected)];
-        }
+    let at_root = Fingerprint::new(Arc::clone(image), root.clone());
+    if let Some(detected) = os_detect::detect(&at_root).into_iter().next() {
+        return vec![(root, String::new(), detected)];
     }
-    if !apfs_container && entry.volume_key != ROOT_VOLUME_KEY && entry.kind != PartitionKind::Btrfs
-    {
+    if entry.volume_key != ROOT_VOLUME_KEY && entry.kind != PartitionKind::Btrfs {
         return Vec::new();
     }
-    let children = if apfs_container {
-        apfs_roots(image, &root)
-    } else {
-        fs_tree::children_for_image(image, &root)
-    };
-    let children = match children {
+    let children = match fs_tree::children_for_image(image, &root) {
         Ok(children) => children,
         Err(error) => {
             tracing::debug!(volume = %entry.volume_key, "system probe: {error:#}");
             return Vec::new();
         }
     };
-    // APFS children are actual volume roots, so the directory-probe cap does not apply.
-    let limit = if apfs_container {
-        children.len()
-    } else {
-        MAX_NESTED_SYSTEM_ROOTS
-    };
     children
         .into_iter()
         .filter(|child| child.kind == NodeKind::Dir && !child.deleted)
-        .take(limit)
+        .take(MAX_NESTED_SYSTEM_ROOTS)
         .filter_map(|child| {
             let fingerprint = Fingerprint::new(Arc::clone(image), child.id.clone());
             os_detect::detect(&fingerprint)
@@ -248,12 +252,20 @@ fn detect_volume(
         .collect()
 }
 
+/// The volume keys of the logical volumes, by `(group, volume)` names and by
+/// their identifiers without hyphens.
+#[derive(Default)]
+struct LogicalVolumes {
+    by_name: HashMap<(String, String), String>,
+    by_id: HashMap<(String, String), String>,
+}
+
 /// Volume identities and names, read once per discovery.
 struct MountContext<'a> {
     image: &'a Arc<EvidenceSession>,
     volumes: &'a FsAll,
     identities: Option<Vec<(String, VolumeIdentity)>>,
-    logical_volumes: Option<HashMap<(String, String), String>>,
+    logical_volumes: Option<LogicalVolumes>,
     drive_letters: Option<win_drive_letters::DriveLetterReport>,
 }
 
@@ -349,6 +361,12 @@ impl<'a> MountContext<'a> {
             }),
             DeviceSpec::LogicalVolume { group, volume } => self
                 .logical_volumes()
+                .by_name
+                .get(&(group.clone(), volume.clone()))
+                .cloned(),
+            DeviceSpec::LvmUuid { group, volume } => self
+                .logical_volumes()
+                .by_id
                 .get(&(group.clone(), volume.clone()))
                 .cloned(),
             DeviceSpec::Device(_) => None,
@@ -375,10 +393,11 @@ impl<'a> MountContext<'a> {
         })
     }
 
-    fn logical_volumes(&mut self) -> &HashMap<(String, String), String> {
+    fn logical_volumes(&mut self) -> &LogicalVolumes {
         let image = self.image;
         self.logical_volumes.get_or_insert_with(|| {
-            let mut names = HashMap::new();
+            let compact = |identifier: &str| identifier.replace('-', "");
+            let mut volumes = LogicalVolumes::default();
             for partition in image
                 .partitions
                 .iter()
@@ -388,9 +407,17 @@ impl<'a> MountContext<'a> {
                 match LvmVolume::open(reader, partition) {
                     Ok(lvm) => {
                         for (index, volume) in lvm.logical_volumes.iter().enumerate() {
-                            names.insert(
+                            let key = format!("lvm:{}:{index}", partition.id);
+                            volumes.by_name.insert(
                                 (lvm.metadata.name.clone(), volume.name.clone()),
-                                format!("lvm:{}:{index}", partition.id),
+                                key.clone(),
+                            );
+                            volumes.by_id.insert(
+                                (
+                                    compact(&lvm.metadata.identifier),
+                                    compact(&volume.identifier),
+                                ),
+                                key,
                             );
                         }
                     }
@@ -399,7 +426,7 @@ impl<'a> MountContext<'a> {
                     }
                 }
             }
-            names
+            volumes
         })
     }
 

@@ -7,7 +7,7 @@ Open evidence with :func:`open`, choose a :class:`Volume` from
     import lovelycarve as lc
 
     with lc.open("disk.E01") as image:
-        system = image.volume("part:2")
+        system = image.volume("p2")
         hive = (system / "Windows/System32/config/SAM").read_bytes()
 
 Files are returned as bytes; their formats are not parsed.

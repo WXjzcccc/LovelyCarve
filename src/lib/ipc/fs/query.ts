@@ -1,6 +1,12 @@
 import { invokeCmd } from '../client';
-import { type DockerIndexStatus, type FsNode, type FlatFileFilter, type FlatSortColumn, type Page, type FsLocateResult, type FsFlatPage } from './types';
+import { type DockerIndexStatus, type FsNode, type FsVolume, type FlatFileFilter, type FlatSortColumn, type Page, type FsLocateResult, type FsFlatPage } from './types';
 import type { ImageId, NodeId } from '../ids';
+
+/** The volume table of loaded evidence: every volume as the evidence root lists it (`p<N>`), by
+ *  number. Empty for a folder, an archive or another logical source. */
+export function fsVolumes(args: { imageId: ImageId }): Promise<FsVolume[]> {
+  return invokeCmd<FsVolume[]>('fs_volumes', args);
+}
 
 
 /** Prepare only this container; success includes its persisted directory index. */

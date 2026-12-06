@@ -1,16 +1,17 @@
 //! Per-image filesystem array (`fs_all`): `vol_id` is its index.
 //!
 //! Every filesystem in an image has an array position. The walker keeps string volume
-//! keys (`part:N`, `lvm:N:M`, or a synthetic root for archive / folder
+//! keys (`part:N`, `lvm:N:M`, `apfs:part:N:I:`, or a synthetic root for archive / folder
 //! evidence) as the walker identity; this module fixes the mapping between
 //! those keys and the integer `vol_id` persisted with each volume index.
 //!
-//! Order is deterministic: partitions in table order, each LVM container
-//! immediately followed by its logical volumes, then the synthetic root for
-//! evidence without a partition table, followed by metadata-only Docker
-//! container roots. Enumerating these roots never composes their layers.
-//! A member device of a multi-device filesystem is not a filesystem of its
-//! own; only the partition that opens the filesystem has an entry.
+//! Order is the volume table's (`core::filesystem::volume_table`): the
+//! partition table's entries, then the volumes their containers hold, so a
+//! volume an unlock reveals is appended without moving the others. The
+//! synthetic root of evidence without a partition table follows, then the
+//! metadata-only Docker container roots. Enumerating these roots never
+//! composes their layers. A member device of a multi-device filesystem is not
+//! a filesystem of its own, nor is an APFS snapshot.
 
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::evidence::partitions::PartitionKind;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{self, NodeKind};
-use crate::core::filesystem::volumes::lvm::LvmVolume;
+use crate::core::filesystem::volume_table::{volume_table, VolumeRole};
 
 /// Synthetic volume key for evidence that exposes a single root instead of a
 /// partition table (docker / folder / tar / zip / 7z).
@@ -46,54 +47,22 @@ pub struct FsAll {
 
 impl FsAll {
     /// Enumerate the filesystems of a loaded image. LVM containers whose
-    /// metadata cannot be parsed keep their container entry and log a warning;
-    /// their logical volumes are simply absent.
+    /// metadata cannot be parsed keep their container entry; their logical
+    /// volumes are simply absent.
     pub fn for_image(image: &Arc<EvidenceSession>) -> Self {
         let mut entries = Vec::new();
-        let sector = image.sector_size as u64;
-        for partition in &image.info().partitions {
-            if !partition.opens_volume() {
+        for volume in volume_table(image).volumes() {
+            if volume.member_of.is_some() || volume.role == VolumeRole::ApfsSnapshot {
                 continue;
             }
-            let offset = partition.start_lba * sector;
-            let size = partition.length_lba * sector;
             entries.push(FsEntry {
                 vol_id: entries.len() as i64,
-                volume_key: format!("part:{}", partition.id),
-                kind: partition.kind,
-                fs_prefix: fs_prefix_for_kind(partition.kind),
-                offset,
-                size,
+                volume_key: volume.volume_key.clone(),
+                kind: volume.kind,
+                fs_prefix: fs_prefix_for_kind(volume.kind),
+                offset: volume.offset,
+                size: volume.size,
             });
-            if partition.kind != PartitionKind::Lvm {
-                continue;
-            }
-            let reader = image.filesystem_session(&format!("part:{}", partition.id));
-            let partition = reader
-                .partitions
-                .iter()
-                .find(|candidate| candidate.id == partition.id)
-                .unwrap_or(partition);
-            match LvmVolume::open(reader, partition) {
-                Ok(lvm) => {
-                    for (lv_index, lv) in lvm.logical_volumes.iter().enumerate() {
-                        entries.push(FsEntry {
-                            vol_id: entries.len() as i64,
-                            volume_key: format!("lvm:{}:{lv_index}", partition.id),
-                            kind: lv.kind,
-                            fs_prefix: fs_prefix_for_kind(lv.kind),
-                            offset: lv.absolute_offset,
-                            size: lv.size_bytes,
-                        });
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        "fs_all: skip logical volumes of part:{}: {err:#}",
-                        partition.id
-                    );
-                }
-            }
         }
         if entries.is_empty() {
             entries.push(FsEntry {

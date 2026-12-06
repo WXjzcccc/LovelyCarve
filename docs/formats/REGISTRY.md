@@ -34,7 +34,7 @@ notatin 恢复已删除单元时把文件偏移与 hive bin 总长相比，最�
 CLI `inspect` 按文件头识别（`--as registry`），输出概况与根键；任意键、值与搜索经 `rpc` 读取，`address` 取自上一次结果：
 
 ```powershell
-lovelycarve-cli -C "<案件目录>" inspect /<别名>/<卷>/Windows/System32/config/SOFTWARE
+lovelycarve-cli -C "<案件目录>" inspect /<别名>/p<N>/Windows/System32/config/SOFTWARE
 lovelycarve-cli -C "<案件目录>" rpc fs_registry_key --body '{"imageId":"<检材 ID>","nodeId":"<节点 ID>","parentId":"<目录节点 ID>","address":{"kind":"key","path":"Microsoft\\Windows\\CurrentVersion\\Run"}}'
 lovelycarve-cli -C "<案件目录>" rpc fs_registry_search --body '{"imageId":"<检材 ID>","nodeId":"<节点 ID>","parentId":"<目录节点 ID>","query":"powershell"}'
 ```

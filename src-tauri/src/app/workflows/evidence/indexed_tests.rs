@@ -158,8 +158,12 @@ fn offline_indexes_restore_saved_identity_and_directory_without_source_bytes() -
 {
     let directory = tempfile::tempdir()?;
     let (evidence, record, index) = fixture(directory.path())?;
-    let session = restore_indexed_session(evidence.clone(), &[(record, index.clone())])?
-        .ok_or_else(|| anyhow::anyhow!("expected offline session"))?;
+    let session = restore_indexed_session(
+        evidence.clone(),
+        &[(record, index.clone())],
+        &Default::default(),
+    )?
+    .ok_or_else(|| anyhow::anyhow!("expected offline session"))?;
     let session = Arc::new(session);
     assert_eq!(
         (
@@ -241,16 +245,29 @@ fn offline_indexes_reject_stale_mismatched_missing_and_corrupt_publications() ->
         },
     ] {
         assert!(verified_index(&changed, &index).is_err());
-        assert!(restore_indexed_session(evidence.clone(), &[(changed, index.clone())])?.is_none());
+        assert!(restore_indexed_session(
+            evidence.clone(),
+            &[(changed, index.clone())],
+            &Default::default()
+        )?
+        .is_none());
     }
     let missing = directory.path().join("absent.lcx");
-    assert!(
-        restore_indexed_session(evidence.clone(), &[(record.clone(), missing.clone())])?.is_none()
-    );
+    assert!(restore_indexed_session(
+        evidence.clone(),
+        &[(record.clone(), missing.clone())],
+        &Default::default()
+    )?
+    .is_none());
     assert!(!missing.exists());
     let corrupt = directory.path().join("corrupt.lcx");
     std::fs::write(&corrupt, b"not a volume index")?;
-    assert!(restore_indexed_session(evidence.clone(), &[(record.clone(), corrupt)])?.is_none());
+    assert!(restore_indexed_session(
+        evidence.clone(),
+        &[(record.clone(), corrupt)],
+        &Default::default()
+    )?
+    .is_none());
 
     // One changed byte of a name: the header still says the right volume and
     // the file still opens, but the section no longer matches its checksum.
@@ -268,7 +285,10 @@ fn offline_indexes_reject_stale_mismatched_missing_and_corrupt_publications() ->
         format!("{error:#}").contains("verify volume index"),
         "{error:#}"
     );
-    assert!(restore_indexed_session(evidence.clone(), &[(record, damaged)])?.is_none());
-    assert!(restore_indexed_session(evidence, &[])?.is_none());
+    assert!(
+        restore_indexed_session(evidence.clone(), &[(record, damaged)], &Default::default())?
+            .is_none()
+    );
+    assert!(restore_indexed_session(evidence, &[], &Default::default())?.is_none());
     Ok(())
 }

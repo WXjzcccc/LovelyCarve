@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::browse::VolumePaths;
+use crate::cli::volume_names::listed_path;
 use crate::{
     cli::{
         browsing::{display_path, LastLink},
@@ -289,19 +290,19 @@ pub async fn find(exec: &Exec, args: FindArgs) -> Result<Output, CliError> {
         // A partition that is locked or has no file system has nothing to find.
         let image = exec.image(&evidence.image_id).await?;
         let browsable = browsable_volume_keys(&image);
-        let mut paths = VolumePaths::new(exec, &evidence.alias, &evidence.image_id);
+        let paths = VolumePaths::new(exec, &evidence.alias, &evidence.image_id).await;
         for volume in volumes {
             if only.as_ref().is_some_and(|only| *only != volume.volume_key) {
                 continue;
             }
             if volume.indexes.is_empty() {
                 if browsable.iter().any(|key| *key == volume.volume_key) {
-                    unindexed.push(paths.address(&volume.volume_key, "").await?);
+                    unindexed.push(paths.address(&volume.volume_key, ""));
                 }
                 continue;
             }
-            // A logical volume is in its partition's index, which the
-            // partition's own query searches.
+            // A volume whose root another volume's index holds is searched
+            // with that index.
             if volume
                 .indexes
                 .iter()
@@ -315,7 +316,7 @@ pub async fn find(exec: &Exec, args: FindArgs) -> Result<Output, CliError> {
                 .and(target.as_ref())
                 .map(Target::node_id);
             let found = missing_from_index(exec, &evidence, &volume.volume_key, directory).await?;
-            missing.add_indexed(&evidence.alias, &found);
+            missing.add_indexed(&evidence.alias, paths.names(), &found);
             let filter = FileFilter {
                 name_glob: Some(args.pattern.clone()),
                 path_prefix: path_prefix.clone(),
@@ -356,7 +357,7 @@ pub async fn find(exec: &Exec, args: FindArgs) -> Result<Output, CliError> {
                 items.push(json!({
                     "name": hit.name,
                     // Index paths are relative to the root of the volume's index.
-                    "path": paths.address(&volume.volume_key, &hit.full_path).await?,
+                    "path": paths.address(&volume.volume_key, &listed_path(&hit.full_path, &hit.name)),
                     "kind": hit.kind,
                     "size": hit.size,
                     "deleted": hit.is_delete == IS_DELETE_DELETED,
@@ -446,8 +447,8 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
         let image = exec.image(&evidence.image_id).await?;
         require_source(&image)?;
         // A volume with an index of its own is searched as a volume; anything
-        // an index holds below its root (a directory, a file, a logical volume
-        // in its partition) as the subtree it is in that index.
+        // an index holds below its root (a directory, a file) as the subtree
+        // it is in that index.
         let (partitions, tree_nodes) = match &target {
             None => (Vec::new(), Vec::new()),
             Some(target) => match target.index_volume() {
@@ -483,8 +484,8 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
             unindexed: std::mem::take(&mut summary.unindexed),
             unreadable: std::mem::take(&mut summary.unreadable),
         };
-        missing.add_gaps(&evidence.alias, &gaps);
-        let mut paths = VolumePaths::new(exec, &evidence.alias, &evidence.image_id);
+        let paths = VolumePaths::new(exec, &evidence.alias, &evidence.image_id).await;
+        missing.add_gaps(&evidence.alias, paths.names(), &gaps);
         let mut collected = 0u64;
         let found = loop {
             let remaining = limit.saturating_sub(items.len() as u64);
@@ -509,7 +510,7 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
             for hit in page.items {
                 collected += 1;
                 items.push(json!({
-                    "path": hit_address(&mut paths, &hit.volume_key, &hit.file_path, &hit.node_id).await?,
+                    "path": hit_address(&paths, &hit.volume_key, &hit.file_path, &hit.file_name, &hit.node_id),
                     "offset": hit.file_offset,
                     "length": hit.match_len,
                     "encoding": hit.encoding,
@@ -549,21 +550,14 @@ pub async fn journal(exec: &Exec, args: JournalArgs) -> Result<Output, CliError>
     if target.location.is_empty() {
         return Err(CliError::new(
             "usage",
-            "journal 需要卷或卷中的文件，例如 /<别名>/part:0",
+            "journal 需要卷或卷中的文件，例如 /<别名>/p0",
         ));
     }
-    let info =
-        crate::commands::evidence::image::image_info(exec.state(), target.image_id().clone())
-            .await
-            .map_err(operation("image_info"))?;
-    let kind = super::crypto::partition_number(&target.location[0].1)
-        .and_then(|number| {
-            info.partitions
-                .iter()
-                .find(|partition| partition.id == number)
-        })
-        .and_then(|partition| serde_json::to_value(partition.kind).ok())
-        .and_then(|kind| kind.as_str().map(str::to_owned))
+    let kind = exec
+        .volume_table(target.image_id())
+        .await?
+        .by_key(&target.location[0].1)
+        .map(|volume| volume.filesystem())
         .unwrap_or_default();
     let node_id = target.node_id();
     let ext = kind == "ext4" || node_id.starts_with("ext");
@@ -610,16 +604,18 @@ pub fn hit_path<'a>(volume_key: &str, file_path: &'a str) -> Option<&'a str> {
     relative.starts_with('/').then_some(relative)
 }
 
-/// The address of a search hit: its file, or its node when it has no path.
-pub async fn hit_address(
-    paths: &mut VolumePaths<'_>,
+/// The address of a search hit: its file as its directory lists it, or its
+/// node when it has no path.
+pub fn hit_address(
+    paths: &VolumePaths,
     volume_key: &str,
     file_path: &str,
+    file_name: &str,
     node_id: &str,
-) -> Result<String, CliError> {
+) -> String {
     match hit_path(volume_key, file_path) {
-        Some(path) => paths.address(volume_key, path).await,
-        None => Ok(format!("/{}/@{node_id}", paths.alias())),
+        Some(path) => paths.address(volume_key, &listed_path(path, file_name)),
+        None => format!("/{}/@{node_id}", paths.alias()),
     }
 }
 

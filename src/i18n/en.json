@@ -319,6 +319,8 @@
   "整个镜像": "Entire image",
   "指定分区": "Selected partition",
   "分区间隙": "Partition gap",
+  "分区间隙 {0}": "Partition gap {0}",
+  "读取卷表失败：{0}": "Could not read the volume table: {0}",
   "清除筛选": "Clear filter",
   "结果类别": "Result category",
   "暂停": "Pause",

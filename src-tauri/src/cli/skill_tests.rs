@@ -165,7 +165,8 @@ fn render() -> String {
          then options; `<…>` is required, `[…]` optional, `a|b` lists the accepted values and `…` \
          marks a repeatable value. A group given without a subcommand runs the subcommand marked \
          as its default. Evidence addresses start at the workspace root: `/` lists the evidence, \
-         `/<alias>` an evidence item's partitions and volumes, `/<alias>/<volume>/<path>` a file, \
+         `/<alias>` an evidence item's volumes, numbered side by side, `/<alias>/p<N>/<path>` a file \
+         on volume N (folders and archives have no volume level: `/<alias>/<path>`), \
          and `/<alias>/@<node id>` any node by its ID. Run `lovelycarve-cli <command> --help` for \
          option descriptions and defaults, and `lovelycarve-cli schema <command>` for the JSON \
          description.\n\n\

@@ -1,6 +1,7 @@
 import { sourceText, type Translator } from '../../../i18n/translate';
+import { isIndexedVolumeRoot } from '../../../lib/models/volumeNames';
 
-/** What a global search limited to a node searches: a partition, a directory or a file. */
+/** What a global search limited to a node searches: a volume (分区 N), a directory or a file. */
 export type SearchInKind = 'partition' | 'dir' | 'file';
 
 /**
@@ -9,7 +10,7 @@ export type SearchInKind = 'partition' | 'dir' | 'file';
  * views.
  */
 export function searchInKind(node: { id: string; kind: string }): SearchInKind | null {
-  if (/^part:\d+$/.test(node.id)) return 'partition';
+  if (isIndexedVolumeRoot(node.id)) return 'partition';
   if (node.id.startsWith('diskgap:') || node.id.startsWith('unalloc:') || node.id.startsWith('host-docker:')) return null;
   return node.kind === 'dir' ? 'dir' : node.kind === 'file' ? 'file' : null;
 }

@@ -51,12 +51,12 @@ lovelycarve-cli -C "<case-dir>" index ls
 `volumes` lists each partition and volume with its file system, encryption state and index state; `index ls` lists the case's indexes. Coverage needs `ready`. `unsaved` covers the volume too, but only until the case closes: the index file could not be written, so report it and rebuild once there is room. `stale` or `truncated` means the index does not cover the volume as it is now, `partial` that directories could not be read. If a required index is missing, build it and wait:
 
 ```text
-lovelycarve-cli -C "<case-dir>" index build /nas/part:2
+lovelycarve-cli -C "<case-dir>" index build /nas/p2
 lovelycarve-cli -C "<case-dir>" tasks wait
 lovelycarve-cli -C "<case-dir>" index ls
 ```
 
-A partition's index also holds the logical volumes, APFS volumes and btrfs subvolumes inside it; they have no index of their own, and `index build` / `index rm` on an address inside one act on the partition's index.
+Every volume has an index of its own: a logical volume or an APFS volume has its own, the partition holding a volume group or an APFS container has none, and btrfs subvolumes are in the index of their volume. `index build`, `index export` and `index rm` on an address inside a volume act on that volume's index.
 
 Do not search an incomplete index and read no matches as absence. Report failed or truncated builds; do not rebuild a volume that fails the same way again. Unlock encrypted volumes and assemble arrays first, then build indexes for the volumes that became readable. `grep` and `timeline` read the indexes too: they list the volumes in scope without a complete one in `unindexed` (exit 2). Build them with `index build`, then search again or rebuild the timeline.
 
@@ -65,7 +65,7 @@ Live directories that could not be read are listed in `unreadableDirs` (`path`, 
 A disk image stored inside evidence (an E01 on another image's NTFS volume, a VM's VMDK) opens as evidence of its own without exporting it: give its address to `--nested`. Its other segments, extents and parent disks must sit in the same directory; ZIP, 7z, TAR and AD1 files inside evidence are refused and need `export` first:
 
 ```text
-lovelycarve-cli -C "<case-dir>" evidence add --nested /nas/part:2/Cases/inner.E01 --as inner --wait
+lovelycarve-cli -C "<case-dir>" evidence add --nested /nas/p2/Cases/inner.E01 --as inner --wait
 ```
 
 To reuse the user's existing case, open it instead of creating another:
@@ -85,7 +85,7 @@ A backend that ended without `case close` (a crash, a killed process, a restart)
 `case link` prints a `lovelycarve://` link to the case, an evidence root or a node; clicking it in the desktop app opens the case there, selects the node and, with `--offset` and `--length`, highlights those bytes (a `grep` hit's offset and length within its file):
 
 ```text
-lovelycarve-cli -C "<case-dir>" case link /nas/part:0/Users/alice/notes.txt --offset 1024 --length 16
+lovelycarve-cli -C "<case-dir>" case link /nas/p1/Users/alice/notes.txt --offset 1024 --length 16
 lovelycarve-cli -C "<case-dir>" case link /nas/@ntfs:part:0:42 --jq '.link'
 ```
 
@@ -97,7 +97,7 @@ Put the link next to each finding a person will review. A link names the case by
 
 ```text
 lovelycarve-cli -C "<case-dir>" evidence show nas --jq '{sectorSize, partitionCount, partitions: [.partitions[] | {id, kind, startLba, lengthLba, uniqueGuid}]}'
-lovelycarve-cli -C "<case-dir>" stat /nas/part:0 --jq '.bootSector | {copy, bytesPerSector, sectorsPerCluster, reservedSectors, fatCount, rootDirectoryCluster, hiddenSectors}'
+lovelycarve-cli -C "<case-dir>" stat /nas/p1 --jq '.bootSector | {copy, bytesPerSector, sectorsPerCluster, reservedSectors, fatCount, rootDirectoryCluster, hiddenSectors}'
 ```
 
 `bootSector.copy` names the copy the reader uses: report `backup` (the primary is invalid; `sector` is the backup's) or `reconstructed` (no stored copy is valid), since the primary's values may differ. Sector numbers in `bootSector` count from the volume's first sector; the partition table's start and the boot sector's hidden sectors record the same place, so a difference is worth reporting. `bootSectorError` instead means that reading the boot sector met zero-filled unreadable sectors or that no copy is valid.
@@ -110,10 +110,10 @@ In PowerShell, invoke a quoted executable with `&`. JSON options (`rpc --body`, 
 & 'D:/<skill-root>/bin/lovelycarve-cli.exe' -C 'D:/<case-dir>' rpc fs_child_counts --body '@D:/<host-dir>/child-counts.json'
 ```
 
-Git Bash / MSYS2 rewrites an argument that starts with `/` into a host path before a Windows program sees it, even when quoted: `/nas/etc` arrives as `C:/Program Files/Git/nas/etc`, and an address holding `:/`, such as `/ev/folder:/a.txt`, arrives as a `;`-separated path list. The CLI turns both forms back when they lie below the MSYS installation; anything else that starts with `/` (a `grep` pattern such as `/etc/passwd`, an address below a mounted directory such as `/c`) needs the rewriting off for that call:
+Git Bash / MSYS2 rewrites an argument that starts with `/` into a host path before a Windows program sees it, even when quoted: `/nas/p1/etc` arrives as `C:/Program Files/Git/nas/p1/etc`, and an argument holding `:/` arrives as a `;`-separated path list. The CLI turns both forms back when they lie below the MSYS installation; anything else that starts with `/` (a `grep` pattern such as `/etc/passwd`, an address below a mounted directory such as `/c`) needs the rewriting off for that call:
 
 ```sh
-MSYS2_ARG_CONV_EXCL='*' 'D:/<skill-root>/bin/lovelycarve-cli.exe' -C 'D:/<case-dir>' grep /etc/passwd /nas/part:0
+MSYS2_ARG_CONV_EXCL='*' 'D:/<skill-root>/bin/lovelycarve-cli.exe' -C 'D:/<case-dir>' grep /etc/passwd /nas/p1
 ```
 
 A `--jq` expression is one argument: single-quote it and write jq strings in double quotes, as every example here does. PowerShell 7 and POSIX shells, Git Bash included, pass it unchanged. Windows PowerShell 5.1 strips double quotes inside an argument, so there `select(.kind == "file")` must be written `select(.kind == \"file\")`; a `usage` error naming an undefined function or variable where a quoted word stood usually means the quotes were lost.
@@ -121,7 +121,7 @@ A `--jq` expression is one argument: single-quote it and write jq strings in dou
 Use forward-slash absolute Windows paths (`D:/…`) for host files. Batch requests arrive on stdin, so their argv is never rewritten. To see how a line was parsed without running it, add `--dry-run`:
 
 ```text
-lovelycarve-cli --dry-run ls /nas/part:0 --limit 20
+lovelycarve-cli --dry-run ls /nas/p1 --limit 20
 ```
 
 ## Pages, projection and jq
@@ -135,11 +135,11 @@ lovelycarve-cli --dry-run ls /nas/part:0 --limit 20
 - Prefer native filters (`ls --ext`, `ls --deleted`, `find --type`, `find --min-size`) over filtering a large page afterwards. A filtered page shows only that page: continue with `nextCursor` even when it filtered down to nothing. Report a deliberately bounded sample as a sample.
 
 ```text
-lovelycarve-cli -C "<case-dir>" --json=name,path,kind,size ls /nas/part:0/Users --limit 50
-lovelycarve-cli -C "<case-dir>" ls /nas/part:0/Users --limit 50 --cursor "<returned-next-cursor>"
-lovelycarve-cli -C "<case-dir>" ls /nas/part:0/Users --jq '.total'
-lovelycarve-cli -C "<case-dir>" ls /nas/part:0/etc --jq '{nextCursor, links: [.items[] | select(.kind == "symlink") | {path, linkTarget}]}'
-lovelycarve-cli -C "<case-dir>" ls /nas/part:0/var/log --all --jq '[.items[] | select(.kind == "file") | .name | split(".") | if length > 1 then last else "" end] | group_by(.) | map({ext: .[0], count: length})'
+lovelycarve-cli -C "<case-dir>" --json=name,path,kind,size ls /nas/p1/Users --limit 50
+lovelycarve-cli -C "<case-dir>" ls /nas/p1/Users --limit 50 --cursor "<returned-next-cursor>"
+lovelycarve-cli -C "<case-dir>" ls /nas/p1/Users --jq '.total'
+lovelycarve-cli -C "<case-dir>" ls /nas/p1/etc --jq '{nextCursor, links: [.items[] | select(.kind == "symlink") | {path, linkTarget}]}'
+lovelycarve-cli -C "<case-dir>" ls /nas/p1/var/log --all --jq '[.items[] | select(.kind == "file") | .name | split(".") | if length > 1 then last else "" end] | group_by(.) | map({ext: .[0], count: length})'
 ```
 
 The first two lines page a listing; the others count the entries, filter one page while keeping its cursor, and count every file of a directory by extension.
@@ -157,7 +157,7 @@ The first two lines page a listing; the others count the entries, filter one pag
 ```json
 {"id":"add","argv":["evidence","add","<absolute-evidence-path>","--as","nas"]}
 {"id":"volumes","argv":["--json=path,kind,index","ls","/nas"]}
-{"id":"etc","argv":["ls","/nas/part:0/etc","--limit","50"]}
+{"id":"etc","argv":["ls","/nas/p1/etc","--limit","50"]}
 {"id":"release","argv":["text",{"$ref":"etc#/items/0/path"},"--max-bytes","4096"]}
 ```
 
@@ -166,7 +166,7 @@ The first two lines page a listing; the others count the entries, filter one pag
 `lovelycarve-cli shell` reads one command per line with a working directory inside the workspace: `cd`, `pwd`, `help` and `exit` belong to the shell, relative addresses start from the directory, and `ls` / `grep` without a path use it. Like a batch, it keeps unlocks and scans for its whole run and forwards to a running backend. Without a terminal it runs a script, stopping at the first failure:
 
 ```sh
-printf '%s\n' 'evidence add "<absolute-evidence-path>" --as nas' 'cd /nas/part:0/etc' 'ls' 'text os-release' | lovelycarve-cli shell
+printf '%s\n' 'evidence add "<absolute-evidence-path>" --as nas' 'cd /nas/p1/etc' 'ls' 'text os-release' | lovelycarve-cli shell
 ```
 
 ## Find and read files
@@ -178,8 +178,8 @@ Choose a name search for names, paths, extensions or sizes, and a content search
 - `text <path>` detects the encoding and returns decoded text from at most 2 MiB of source bytes (`--max-bytes`). While `nextOffset` is not null more follows: continue with `--offset <nextOffset>`. Text output prints the decoded text alone and says on stderr when more follows (`→ 还有更多：… --offset <n> …`) or bytes could not be decoded; `--jq '.text, {encoding, hadErrors, nextOffset}'` prints the text as it is and then one line with the encoding, `hadErrors` and where the next page starts. For exact bytes use `cat --offset --length`; use a parser (`sqlite`, `inspect`) when structure matters. QR and OCR need a full build (`system` reports them).
 
 ```text
-lovelycarve-cli -C "<case-dir>" tree /nas/part:0/Users --depth 4 --name report --limit 2000
-lovelycarve-cli -C "<case-dir>" find "report*.pdf" --under /nas/part:0/Users --type file --limit 50 --jq '{truncated, items: [.items[] | {path, id, size}]}'
+lovelycarve-cli -C "<case-dir>" tree /nas/p1/Users --depth 4 --name report --limit 2000
+lovelycarve-cli -C "<case-dir>" find "report*.pdf" --under /nas/p1/Users --type file --limit 50 --jq '{truncated, items: [.items[] | {path, id, size}]}'
 lovelycarve-cli -C "<case-dir>" stat "/nas/@<returned-file-node-id>"
 lovelycarve-cli -C "<case-dir>" text "/nas/@<returned-file-node-id>" --max-bytes 16384 --jq '.text, {encoding, hadErrors, nextOffset}'
 lovelycarve-cli -C "<case-dir>" text "/nas/@<returned-file-node-id>" --max-bytes 16384 --offset 16383 --jq '.text, {encoding, hadErrors, nextOffset}'
@@ -193,7 +193,7 @@ In the last line, use the `nextOffset` the previous page returned.
 
 ```text
 lovelycarve-cli -C "<case-dir>" find "auth*.log.*" --type file --limit 50
-lovelycarve-cli -C "<case-dir>" find "auth*.log.*" --under /nas/part:0/var/log --limit 100 --offset 100
+lovelycarve-cli -C "<case-dir>" find "auth*.log.*" --under /nas/p1/var/log --limit 100 --offset 100
 ```
 
 Conditions apply before paging. Each volume returns at most `--limit` matches from `--offset`; `truncated` says a volume reached the limit, so continue with the next offset. A volume without an index is listed in `unindexed` and makes the result incomplete (exit 2); with no index at all, `find` fails with `indexUnavailable` — build the indexes in a case first. `find` finds names; `grep` searches contents.
@@ -201,7 +201,7 @@ Conditions apply before paging. Each volume returns at most `--limit` matches fr
 For a question over every row of a volume that `find` cannot express (counts by directory, a comparison with another list), write the whole index to a new file and process the file:
 
 ```text
-lovelycarve-cli -C "<case-dir>" index export /nas/part:0 -o "<new-host-path>.jsonl"
+lovelycarve-cli -C "<case-dir>" index export /nas/p1 -o "<new-host-path>.jsonl"
 ```
 
 Each line is one row as JSON: the node as `ls --json` shows it, its address in `path` and the node whose listing shows it in `listedUnder`, in index order (a directory, then everything below it). Times are the stored values, not converted by `--tz`. The file must not exist and appears only when the export is complete; `truncated` (exit 2) says the index stopped at its entry cap.
@@ -229,8 +229,8 @@ Record the encoding used and whether the whole file or only some pages were deco
 `sqlite tables` lists tables, views and indexes with row counts; `sqlite rows <db> <table>` pages records; `sqlite query <db> "<SELECT …>"` runs one read-only `SELECT` (or `WITH … SELECT`) with `?1`, `?2`… bound by repeated `--param`; `sqlite deleted` recovers deleted records from free pages, the journal and the WAL. A WAL beside the database is read automatically (`sidecars` lists it). Encrypted databases take `--passphrase @<file>` or `--raw-key @<file>`. Page a query with an `ORDER BY` that is unique, the same parameters and `--offset <nextOffset>`.
 
 ```text
-lovelycarve-cli -C "<case-dir>" sqlite tables /nas/part:0/data/msgstore.db --jq '{sidecars, truncated}, (.tables[] | {name, kind, rowCount, columns: [.columns[].name]})'
-lovelycarve-cli -C "<case-dir>" sqlite query /nas/part:0/data/msgstore.db "SELECT id, body FROM messages WHERE chat_id = ?1 ORDER BY id" --param 12 --limit 50 --jq '{nextOffset, shortenedCells, columns}, (.rows[] | map(.value))'
+lovelycarve-cli -C "<case-dir>" sqlite tables /nas/p1/data/msgstore.db --jq '{sidecars, truncated}, (.tables[] | {name, kind, rowCount, columns: [.columns[].name]})'
+lovelycarve-cli -C "<case-dir>" sqlite query /nas/p1/data/msgstore.db "SELECT id, body FROM messages WHERE chat_id = ?1 ORDER BY id" --param 12 --limit 50 --jq '{nextOffset, shortenedCells, columns}, (.rows[] | map(.value))'
 ```
 
 `sqlite tables` also returns each table's SQL and sample rows; the filter keeps the overview. Query rows are lists of typed cells (`{kind, value}`); `map(.value)` prints each row as a plain list under the column names.
@@ -240,14 +240,14 @@ lovelycarve-cli -C "<case-dir>" sqlite query /nas/part:0/data/msgstore.db "SELEC
 A KDBX database without credentials reports its outer header (version, cipher, key derivation parameters, seeds). `--password`, `--keyfile` (a host file) or `--transformed-key` decrypt it and report groups, entries, history, attachments and metadata, protected values in plaintext; wrong credentials fail with `invalidInput`:
 
 ```text
-lovelycarve-cli -C "<case-dir>" inspect /nas/part:0/home/alice/Passwords.kdbx
-lovelycarve-cli -C "<case-dir>" inspect /nas/part:0/home/alice/Passwords.kdbx --password @pw.txt --keyfile "<absolute-keyfile>"
+lovelycarve-cli -C "<case-dir>" inspect /nas/p1/home/alice/Passwords.kdbx
+lovelycarve-cli -C "<case-dir>" inspect /nas/p1/home/alice/Passwords.kdbx --password @pw.txt --keyfile "<absolute-keyfile>"
 ```
 
 Single events, registry keys, values and hive searches go through `rpc` with the file's node ID (`ls -l`): `fs_evtx_records` (`query` filters `levels`, `eventIds` such as `4624,4625,-4634`, `provider`, `text`, `order`; `offset` / `limit` page), `fs_evtx_event` (`index`), `fs_registry_key` / `fs_registry_value` (`address` `{"kind":"key","path":"Software\\Microsoft"}`, `index`) and `fs_registry_search` (`query`). The record ID shown is the event's `EventRecordID`; a dirty hive's `.LOG1` / `.LOG2` are replayed when `parentId` names its directory:
 
 ```text
-lovelycarve-cli -C "<case-dir>" inspect /pc/part:2/Windows/System32/winevt/Logs/Security.evtx
+lovelycarve-cli -C "<case-dir>" inspect /pc/p2/Windows/System32/winevt/Logs/Security.evtx
 lovelycarve-cli -C "<case-dir>" rpc fs_evtx_records --body '{"imageId":"pc","nodeId":"<node-id>","query":{"levels":["auditFailure"],"eventIds":"4625"},"offset":0,"limit":100}'
 lovelycarve-cli -C "<case-dir>" rpc fs_registry_key --body '{"imageId":"pc","nodeId":"<node-id>","parentId":"<config-dir-node-id>","address":{"kind":"key","path":"Microsoft\\Windows\\CurrentVersion\\Run"}}'
 ```
@@ -267,15 +267,17 @@ Take `recordType` from `results ls`. `--keyword`, `--bcp-app` and `--bcp-account
 
 ## Addresses and node IDs
 
-- `/` lists the evidence and `/<alias>` the partitions and volumes of one item, by their root IDs (`part:0`, `lvm:0:1`, `unsupported:0` for a locked or unreadable partition, `folder:` / `tar:` / `zip:` for logical evidence). The root entry's name works in that place too, but IDs are stable and ASCII; names that collide after sanitizing need the ID.
-- Below the volume segment, addresses are the real names; `.` and `..` work. A missing name fails with `notFound`, naming the directory and the name: list that directory to see the real names.
-- Names match exactly first. NTFS, FAT/exFAT, HFS+ and case-insensitive APFS then accept one case-insensitive match; other file systems match exactly. Synthetic entries have Chinese names (`分区0`, `$未分配簇`, `未使用空间1`): take them from listings.
+- `/` lists the evidence and `/<alias>` the volumes of one item side by side, then the partition gaps (`gap0`, `gap1`, …) and the Docker containers a Linux system holds (`docker`). The volume segment is `p<N>`, numbered from 0: partition table entry `N` is `pN` (boot, swap, locked and member partitions included; a disk without a partition table is `p0`), and the logical volumes, APFS volumes and snapshots of containers follow the last partition, container by container. A volume group or an APFS container is no level of a path: its partition keeps its own number and lists only free space, and an address below it fails with the volumes it holds. `P3`, `分区3` and `分区 3` are read as `p3`; IDs (`part:2`, `lvm:2:0`, `unsupported:0`), volume group and logical volume names, `/dev/…` names and drive letters are refused with the `p<N>` they meant. Folder, archive, AD1 and backup evidence have no volume level: `/<alias>/<path>`.
+- Numbers stay put: a case keeps the numbers of contained volumes, so every process names them alike, and a volume that appears after an unlock takes the next free number. `volumes` prints the table with each volume's `title` (logical volume, APFS volume or partition name), `label` and `uuid` (what `fstab` names it by), `mounts` (`/`, `/boot`, `C:` of a detected system), the container it is `in` and, for a container, what it `holds`.
+- Below the volume segment, addresses are the real names; `.` and `..` work. A missing name fails with `notFound`; its message and `details` say how to put it right: the volume table (`volumes`), the volume a segment meant (`suggested`), close names in the directory (`similar`), the same path on another volume (`elsewhere`), and — when the path went into a mount point of a detected system — the address on the volume mounted there (`mounted`).
+- A listing can succeed and still look empty: a system's mount point (such as `/boot` on the root volume) reads empty on the volume that holds it, and the result carries `mountedHere` with the volume to read instead; a container's partition carries `holds`.
+- Names match exactly first. NTFS, FAT/exFAT, HFS+ and case-insensitive APFS then accept one case-insensitive match; other file systems match exactly. Take synthetic entries (`$未分配簇`) from listings.
 - `/<alias>/@<node id>` addresses a node by its `id`. It reaches deleted entries, same-named files, streams and unallocated space. `ls -l` shows the IDs. Never build IDs from names.
 - In a case, evidence whose source is missing (`indexOnly: true`) is still browsable from its index; commands that read bytes fail.
 
 ```text
 lovelycarve-cli -C "<case-dir>" ls /nas
-lovelycarve-cli -C "<case-dir>" ls -l /nas/part:0/Users --deleted
+lovelycarve-cli -C "<case-dir>" ls -l /nas/p1/Users --deleted
 lovelycarve-cli -C "<case-dir>" stat "/nas/@<returned-node-id>"
 ```
 
@@ -289,9 +291,9 @@ lovelycarve-cli -C "<case-dir>" stat "/nas/@<returned-node-id>"
 
 ```text
 lovelycarve-cli -C "<case-dir>" tz /nas
-lovelycarve-cli -C "<case-dir>" --tz Asia/Shanghai stat /nas/part:0/home/alice/report.txt
+lovelycarve-cli -C "<case-dir>" --tz Asia/Shanghai stat /nas/p1/home/alice/report.txt
 lovelycarve-cli -C "<case-dir>" tz set Asia/Shanghai /nas
-lovelycarve-cli -C "<case-dir>" --tz UTC ls /nas/part:0/home/alice --all --jq '.items[] | select(.timestamps.modified >= "2024-06-01") | {path, modified: .timestamps.modified}'
+lovelycarve-cli -C "<case-dir>" --tz UTC ls /nas/p1/home/alice --all --jq '.items[] | select(.timestamps.modified >= "2024-06-01") | {path, modified: .timestamps.modified}'
 ```
 
 Compare times as text only when they share one offset, as `--tz UTC` gives in the last line: local offsets change with daylight saving, and unconverted local times carry none.
@@ -308,20 +310,20 @@ Compare times as text only when they share one offset, as `--tz UTC` gives in th
 - `--distinct file` keeps one hit per file. To keep one hit per identical file, run `search hash <id>` first: it computes the MD5 of the hit files that have none (unallocated space and partition gaps excluded), reuses the MD5 the file list already holds and saves the new ones there too; then `search hits <id> --distinct md5` groups by it. Files that could not be read, or read zero-filled bad sectors, get no MD5 and stay one group each; `failed` or `readFaults` make the result incomplete (exit 2).
 
 ```text
-lovelycarve-cli -C "<case-dir>" grep password /nas/part:0 -i --jq '{total, truncated, summary, searches: [.searches[] | {searchId, matchedFileCount}]}'
+lovelycarve-cli -C "<case-dir>" grep password /nas/p1 -i --jq '{total, truncated, summary, searches: [.searches[] | {searchId, matchedFileCount}]}'
 lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --distinct file --jq '{total, nextOffset}, (.items[] | {path, offset, context})'
 lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --offset 50 --limit 50
 lovelycarve-cli -C "<case-dir>" search hash "<returned-search-id>"
 lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --distinct md5
-lovelycarve-cli -C "<case-dir>" grep --preset mobile-cn --preset id-card-cn /phone/part:2 --jq '{total, truncated, summary}'
-lovelycarve-cli -C "<case-dir>" grep -X "50 4B 03 04" /nas/part:0 --name "*.docx" --jq '[.items[].path] | unique'
+lovelycarve-cli -C "<case-dir>" grep --preset mobile-cn --preset id-card-cn /phone/p2 --jq '{total, truncated, summary}'
+lovelycarve-cli -C "<case-dir>" grep -X "50 4B 03 04" /nas/p1 --name "*.docx" --jq '[.items[].path] | unique'
 ```
 
 The `grep` line keeps only the counts and the search ID (`matchedFileCount` is the number of files with hits); the hits stay saved in the case, and the next line reads one per file.
 
 ## RAID, LVM and assembled volumes
 
-- First try ordinary navigation: a complete single-PV LVM volume is browsable under its partition (`/<alias>/lvm:…`) without assembly. For arrays across disks, add every member to the case, then run `raid detect` in the backend. It reads LVM, md and firmware RAID metadata, assembles what is complete and adds each assembled array or logical volume as evidence with its own alias (`assembled[].path`). Later runs reuse what was assembled.
+- First try ordinary navigation: the logical volumes of a complete single-PV volume group are volumes of the source evidence (`/<alias>/p<N>`, `in` naming the partition holding the volume group), without assembly. For arrays across disks, add every member to the case, then run `raid detect` in the backend. It reads LVM, md and firmware RAID metadata, assembles what is complete and adds each assembled array or logical volume as evidence with its own alias (`assembled[].path`). Later runs reuse what was assembled.
 - For cloned hosts with identical VG/PV UUIDs, scope detection to one host with repeated `--member <alias>`. Only source evidence counts as a member; assembled evidence never does.
 - Volumes that are incomplete or unsupported are not assembled; read `diagnostics` for why. Arrays with missing or stale members wait for confirmation: `raid detect --degraded <set-uuid>` assembles that set degraded. `raid assemble --members a,b,c --level 5 …` assembles a given geometry by hand, with `-` for a missing column.
 - Assembled evidence exists only in the process that assembled it: after the backend ends, open it again and detect again.
@@ -345,7 +347,7 @@ In a batch, inspect detection before choosing a volume; take its address from th
 
 ## Linux and PVE versions
 
-Use the system volume first and add data disks only when the system volume needs them. Find the volume with `ls /<alias>`, enter LVM where needed, and copy returned addresses. After assembly, confirm the selected evidence and root entry again. A cloned PV UUID does not prove that two hosts hold identical files: verify each requested host separately.
+Use the system volume first and add data disks only when the system volume needs them. Find the volume with `volumes` (its `mounts` and `title`), and copy returned addresses. After assembly, confirm the selected evidence and volume again. A cloned PV UUID does not prove that two hosts hold identical files: verify each requested host separately.
 
 - **PVE version:** `/var/lib/dpkg/status`, the stanza with `Package: pve-manager`, `Status: install ok installed` and its exact `Version`. `proxmox-ve` is a separate metapackage; neither Debian's `/etc/os-release` nor a kernel file name establishes the pve-manager version.
 - **Installed kernels:** list `/boot` for `vmlinuz-*` and `/lib/modules` (or its resolved `/usr/lib/modules`); correlate the exact release strings with installed `proxmox-kernel-*` / older `pve-kernel-*` packages. The kernel release is not the package's `Version`.
@@ -355,9 +357,9 @@ Use the system volume first and add data disks only when the system volume needs
 - Binary journals, compressed logs and kernel images need parsers. `text` finding no string does not establish absence, a compression type or a lack of support. Do not decode megabytes of binary data to answer an installed-version question.
 
 ```text
-lovelycarve-cli -C "<case-dir>" grep -E "Package: (pve-manager|proxmox-ve|proxmox-kernel-|pve-kernel-)" /nas/part:0/var/lib/dpkg/status --jq '{total, truncated, summary, offsets: [.items[].offset]}'
-lovelycarve-cli -C "<case-dir>" ls /nas/part:0/boot --jq '{nextCursor, kernels: [.items[] | select(.name | startswith("vmlinuz-")) | {path, size}]}'
-lovelycarve-cli -C "<case-dir>" ls /nas/part:0/lib/modules --jq '{nextCursor, releases: [.items[] | select(.kind == "dir") | .name]}'
+lovelycarve-cli -C "<case-dir>" grep -E "Package: (pve-manager|proxmox-ve|proxmox-kernel-|pve-kernel-)" /nas/p1/var/lib/dpkg/status --jq '{total, truncated, summary, offsets: [.items[].offset]}'
+lovelycarve-cli -C "<case-dir>" ls /nas/p1/boot --jq '{nextCursor, kernels: [.items[] | select(.name | startswith("vmlinuz-")) | {path, size}]}'
+lovelycarve-cli -C "<case-dir>" ls /nas/p1/lib/modules --jq '{nextCursor, releases: [.items[] | select(.kind == "dir") | .name]}'
 ```
 
 Read dpkg records as blank-line stanzas, not a fixed number of lines after `Package`: `Version` can come later. The status file runs to megabytes, so do not page through all of it: each `grep` hit's `offset` is where a stanza starts, and decoding from there up to the first blank line gives that record. In PowerShell, with `$cli`, `$case` and `$status` set:
@@ -379,7 +381,7 @@ Report the installed PVE version, the installed kernel release and a confirmed r
 
 `encryption <address>` reports a partition's or container's scheme and state without credentials: BitLocker metadata (method, volume GUID, protector types), FileVault and APFS volume slots, and LUKS state. `unlock <address>` opens BitLocker, LUKS, VeraCrypt, FileVault and software-encrypted APFS, with a credential given as `@<file>`, `-` (stdin) or a terminal prompt; the scheme comes from the partition type, except VeraCrypt (no signature) and some iOS backups, which take `--scheme`. Unlocking lasts as long as the process: do it in the backend, a shell or a batch, and unlock again after a restart. Unlock before building indexes for the volumes it reveals.
 
-- A locked partition is listed as `unsupported:N`; `part:N` names it too. `volumes` shows each encrypted volume's scheme and whether it is locked; an APFS container counts as locked while any of its encrypted volumes is.
+- A locked partition keeps its number and cannot be browsed until it is unlocked. `volumes` shows each encrypted volume's scheme and whether it is locked; an APFS container counts as locked while any of its encrypted volumes is.
 - By default the plaintext attaches to the source evidence and the partition then browses as usual (`path` in the result names the readable volume); `--new-image --as <alias>` makes it separate evidence instead. `--offset` and `--length` (bytes in the source) select a region that is not a partition; that always makes new evidence.
 - With the plaintext attached in place, `evidence hash` and a plain `evidence export` still read the ciphertext; `evidence export <alias> --unlocked` writes every unlocked partition in plaintext into the disk layout, keeping the partition table, other regions and the total length.
 - Unsupported layouts and KDF resource limits fail explicitly: report the reason rather than retrying other schemes or concluding the password is wrong. Cancellation may wait for a running KDF.
@@ -389,33 +391,33 @@ Report the installed PVE version, the installed kernel release and a confirmed r
 - One credential: `--password`, `--recovery-password`, `--startup-key <.BEK file>`, `--fvek` (with `--tweak` for the Elephant Diffuser) or `--vmk`; with none, a clear key stored on the volume is tried. `--vmk-from <memory image>` finds VMKs in memory and tries each; the result names the one that worked (`vmkOffset`) and the recovery password it yields (`recoveryPassword`). A raw FVEK has no authentication: check the decrypted content. TPM and SID protectors are not supported.
 
 ```text
-lovelycarve-cli -C "<case-dir>" encryption /nas/part:2
-lovelycarve-cli -C "<case-dir>" unlock /nas/part:2 --recovery-password "@<absolute-recovery-password-file>"
-lovelycarve-cli -C "<case-dir>" ls /nas/part:2
+lovelycarve-cli -C "<case-dir>" encryption /nas/p2
+lovelycarve-cli -C "<case-dir>" unlock /nas/p2 --recovery-password "@<absolute-recovery-password-file>"
+lovelycarve-cli -C "<case-dir>" ls /nas/p2
 lovelycarve-cli -C "<case-dir>" evidence export nas -o "<new-host-path>" --unlocked
 ```
 
-Partition `part:2` is illustrative: take the encrypted partition from `volumes`.
+Volume `p2` is illustrative: take the encrypted partition from `volumes`.
 
 ### LUKS
 
-LUKS1 and LUKS2 unlock with `--password` or a recovered volume master key (`--master-key`, verified against the header digest; it is not a key-slot passphrase). A whole-image LUKS container shows as `unsupported:0`. Detached headers, LUKS2 integrity or reencryption and several data segments are not supported. See `docs/formats/LUKS.md`.
+LUKS1 and LUKS2 unlock with `--password` or a recovered volume master key (`--master-key`, verified against the header digest; it is not a key-slot passphrase). A whole-image LUKS container is `p0`, not browsable until it is unlocked. Detached headers, LUKS2 integrity or reencryption and several data segments are not supported. See `docs/formats/LUKS.md`.
 
 ```text
-lovelycarve-cli -C "<case-dir>" unlock /lk/unsupported:0 --password "@<absolute-password-file>"
-lovelycarve-cli -C "<case-dir>" ls /lk/part:0
+lovelycarve-cli -C "<case-dir>" unlock /lk/p0 --password "@<absolute-password-file>"
+lovelycarve-cli -C "<case-dir>" ls /lk/p0
 ```
 ### VeraCrypt, FileVault, APFS and iOS backups
 
-VeraCrypt (and TrueCrypt) has no signature: give `--scheme veracrypt`, with `--pim`, `--keyfile <file or folder>` (repeatable; keyfiles alone need no `--password`) and `--prf` where they apply. The default `--header auto` tries the normal and the hidden volume header, like VeraCrypt; `--header backup` reads the embedded backup headers when the primary ones are damaged; `--header system` reads a system encryption header from sector 62 of the drive: address the encrypted system partition to read it in place, or the whole evidence for a plaintext view of the drive as new evidence. The result's `veracrypt` field names the header, PRF, iterations and cipher that opened, and `encryptionComplete: false` marks paused system encryption whose rest reads as stored. A VeraCrypt volume is a whole number of the evidence's sectors, so a region of any other size is refused (`invalidInput`); for a container inside a larger file, give its span with `--offset` and `--length`. See `docs/formats/VERACRYPT.md`. FileVault: read the logical volumes with `encryption`, then unlock one by its `--logical-volume` index (`--password` also accepts the personal recovery key); with several logical volumes, make each new evidence with `--new-image`. Software-encrypted APFS volumes are listed under their container as `APFS_<index>_<name>`, and `encryption /<alias>/part:N` reports each slot's unlock status. Unlock a volume by its address with `--password` (the personal recovery key goes there too), or give the container with `--logical-volume <index>`, optional when only one volume is encrypted. The result's `path` is the unlocked volume in the source evidence; `--new-image`, `--offset` and `--length` do not apply, and whole-disk exports keep the APFS ciphertext. Encrypted iOS backups unlock with `--password` on the evidence root.
+VeraCrypt (and TrueCrypt) has no signature: give `--scheme veracrypt`, with `--pim`, `--keyfile <file or folder>` (repeatable; keyfiles alone need no `--password`) and `--prf` where they apply. The default `--header auto` tries the normal and the hidden volume header, like VeraCrypt; `--header backup` reads the embedded backup headers when the primary ones are damaged; `--header system` reads a system encryption header from sector 62 of the drive: address the encrypted system partition to read it in place, or the whole evidence for a plaintext view of the drive as new evidence. The result's `veracrypt` field names the header, PRF, iterations and cipher that opened, and `encryptionComplete: false` marks paused system encryption whose rest reads as stored. A VeraCrypt volume is a whole number of the evidence's sectors, so a region of any other size is refused (`invalidInput`); for a container inside a larger file, give its span with `--offset` and `--length`. See `docs/formats/VERACRYPT.md`. FileVault: read the logical volumes with `encryption`, then unlock one by its `--logical-volume` index (`--password` also accepts the personal recovery key); with several logical volumes, make each new evidence with `--new-image`. Each APFS volume is a volume of its own (`p<N>`, `in` naming its container), and `encryption` on the container's address reports each slot's unlock status. Unlock a volume by its address with `--password` (the personal recovery key goes there too), or give the container with `--logical-volume <index>`, optional when only one volume is encrypted. The result's `path` is the unlocked volume in the source evidence; `--new-image`, `--offset` and `--length` do not apply, and whole-disk exports keep the APFS ciphertext. Encrypted iOS backups unlock with `--password` on the evidence root.
 
 ```text
 lovelycarve-cli -C "<case-dir>" unlock /vc --scheme veracrypt --password "@<absolute-password-file>" --pim 0
 lovelycarve-cli -C "<case-dir>" unlock /vc --scheme veracrypt --keyfile "<absolute-keyfile>" --header hidden
-lovelycarve-cli -C "<case-dir>" unlock /disk/part:2 --scheme veracrypt --header system --password "@<absolute-password-file>"
-lovelycarve-cli -C "<case-dir>" encryption /mac/part:1
-lovelycarve-cli -C "<case-dir>" unlock /mac/part:1 --scheme filevault --password "@<absolute-password-file>" --logical-volume 0 --new-image --as mac-hd
-lovelycarve-cli -C "<case-dir>" unlock /air/part:1/APFS_1_Data --password "@<absolute-password-file>"
+lovelycarve-cli -C "<case-dir>" unlock /disk/p2 --scheme veracrypt --header system --password "@<absolute-password-file>"
+lovelycarve-cli -C "<case-dir>" encryption /mac/p1
+lovelycarve-cli -C "<case-dir>" unlock /mac/p1 --scheme filevault --password "@<absolute-password-file>" --logical-volume 0 --new-image --as mac-hd
+lovelycarve-cli -C "<case-dir>" unlock /air/p3 --password "@<absolute-password-file>"
 lovelycarve-cli -C "<case-dir>" unlock /phone --scheme ios --password "@<absolute-password-file>"
 ```
 
@@ -446,7 +448,7 @@ Check completion and coverage before exporting. For deleted file system records,
 
 ## Plugin analysis
 
-- `analyze ls` lists the analyzers (`function`, the `target` kind they run on, the record types they `emit`, options) and the targets on the evidence, each with its `kind`, `id`, `label`, `parent` and the `analyzers` that run there: the whole evidence (`evidence`, empty ID), every identified system (`os.linux`, IDs such as `linux@part:2`) and every place a plugin's detector found (such as `app.chrome`, IDs such as `app.chrome@part:3/<path>`, `parent` naming the system it was found in).
+- `analyze ls` lists the analyzers (`function`, the `target` kind they run on, the record types they `emit`, options) and the targets on the evidence, each with its `kind`, `id`, `label`, `parent` and the `analyzers` that run there: the whole evidence (`evidence`, empty ID), every identified system (`os.linux`, IDs such as `linux@part:2`, labels such as `Ubuntu 22.04 · p2`) and every place a plugin's detector found (such as `app.chrome`, IDs such as `app.chrome@part:3/<path>`, `parent` naming the system it was found in). Each target carries its address `path` (a system's root volume, a detector's directory); `analyze run --target` takes the ID or that address. Target IDs are identifiers only: never write them into addresses.
 - `analyze status` answers what already ran and what it produced: one row per analyzer and target with its `state` — `published` (results to read: `runId`, `recordCount`, `recordTypes` with counts, `warningCount`, `syntheticBytes`, `stale`), `running`, `queued`, `failed` or `cancelled` (the latest task ended so and there are no results), `notRun` (applies there, never ran; `recordTypes` lists what it would produce) or `unavailable` — and the latest `task` (`plugin:<n>`, status, error). A `published` row whose `task` failed or was cancelled is a re-run that did not finish: the earlier results stand. `summary` counts the rows by state; `--target`, `--plugin`, `--evidence` and `--state notRun,failed` narrow them. Like `results`, it reads only the case files. The targets are the whole evidence, those that tasks and runs name, and those the process already identified: `evidence[].targets` is `detected` when the case backend identified them (`analyze ls` does), else `recorded`, and then analyzers that never ran show only on targets something else ran on. `--detect` identifies every target first, which opens the evidence.
 - `analyze run <plugin>[/<analyzer>,…]` creates one batch: a task for each analyzer of the plugin on one target — all that apply to it, or the listed ones. `--target <target-id>` names a system or a found target, `--file <address>` a file; without either the target is the whole evidence. Options are `--option key=value` (JSON values keep their type) or `--options-json @<file>`; each goes to the analyzers that declare it, omitted ones take their defaults. A task still unfinished for the same analyzer and target is returned instead of a new one. `--wait` waits for the batch and returns each task's status, `runId` and record counts by type; it fails with `tasksFailed` when one did not succeed, after the others published. `--missing` creates tasks only for analyzers without published results on that target and lists the others in `skipped` (`reason` `published` with their `runId`, or `unavailable`); when all have results it creates none.
 - Plugin tasks cannot pause: `tasks cancel plugin:<n>` stops one and `tasks restart plugin:<n>` runs it again; a successful run replaces only the previous results of the same analyzer on the same target.
@@ -489,9 +491,9 @@ An event's `tlTime` is in Unix seconds, and `todate` writes it in UTC; `tlFlag` 
 - Exports never overwrite: an existing destination fails with `alreadyExists` before anything is written, which is not a failed read of the evidence. Rerun into new paths.
 
 ```text
-lovelycarve-cli -C "<case-dir>" hash /nas/part:0/Users/alice/report.docx --algo sha256 --jq '.items[] | {path, sha256, readFaultsDetected, syntheticBytes}'
-lovelycarve-cli -C "<case-dir>" export /nas/part:0/Users/alice/report.docx -o "<new-host-path>"
-lovelycarve-cli -C "<case-dir>" export /nas/part:0/Users/alice --zip -o "<new-host-path>.zip"
+lovelycarve-cli -C "<case-dir>" hash /nas/p1/Users/alice/report.docx --algo sha256 --jq '.items[] | {path, sha256, readFaultsDetected, syntheticBytes}'
+lovelycarve-cli -C "<case-dir>" export /nas/p1/Users/alice/report.docx -o "<new-host-path>"
+lovelycarve-cli -C "<case-dir>" export /nas/p1/Users/alice --zip -o "<new-host-path>.zip"
 lovelycarve-cli -C "<case-dir>" evidence hash nas --algo sha256
 lovelycarve-cli -C "<case-dir>" evidence bad-regions nas
 ```
@@ -507,7 +509,7 @@ lovelycarve-cli -C "<case-dir>" evidence bad-regions nas
 - An incomplete split RAW opens strictly. `evidence add <first segment> --raw-read-mode force` reads the contiguous prefix instead, in this process only; digests and exports of that prefix do not show that the image is complete.
 - QCOW legacy AES images take `--qcow-password @<file>` or `--qcow-key @<file>`; opening does not prove the password, as the format has no key check.
 - Optical discs: add the `.cue` for multi-track or multi-file discs; `evidence show` reports tracks and sessions in `opticalDisc`.
-- UBI images and Xiaomi HDR1 firmware list their named volumes under `ls /<alias>/part:0`.
+- UBI images and Xiaomi HDR1 firmware list their named volumes under `ls /<alias>/p0`.
 - `vss ls /<alias>/part:N` lists NTFS shadow copies; `vss open /<alias>/part:N <index> --as <alias>` opens one as read-only evidence.
 - `mount <address>` (Windows, Dokan) mounts a volume or directory read-only, optionally shared over SMB with `--share`; mounts last as long as the backend. Reading physical disks (`disks`), mounting and memory scans need an administrator terminal.
 

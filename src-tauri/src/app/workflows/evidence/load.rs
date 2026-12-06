@@ -553,6 +553,8 @@ async fn load_image_runtime(
         started.elapsed()
     );
     let arc_image = Arc::new(EvidenceSession::from(image));
+    // Name the volumes containers hold as the case did before any is listed.
+    super::volumes::seed_numbers(state, &arc_image).await;
     let mut images = state.images.lock().await;
     images.insert(arc_image.id.clone(), Arc::clone(&arc_image));
     drop(images);
@@ -574,6 +576,8 @@ async fn load_image_runtime(
         remove_image_runtime(state, &info.id).await?;
         return Err(error);
     }
+    // Registration listed the volumes to index: keep the numbers it gave.
+    super::volumes::save_numbers(state, &arc_image).await;
     Ok(info)
 }
 

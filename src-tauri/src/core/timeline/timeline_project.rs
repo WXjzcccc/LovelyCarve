@@ -429,7 +429,7 @@ pub fn remove_run_projection(case_dir: &Path, image_id: &str, run_id: &str) -> a
 /// selects, because the volume indexes lack them.
 pub fn gaps_for_query(
     case_dir: &Path,
-    image: &EvidenceSession,
+    image: &std::sync::Arc<EvidenceSession>,
     query: &TimelineQuery,
 ) -> anyhow::Result<IndexGaps> {
     let mut volumes = indexed_volumes(case_dir, &image.id)?;
