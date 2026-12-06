@@ -1560,6 +1560,41 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## grep-regex and grep-matcher
+
+The global search compiles regular expressions and wildcard byte patterns with
+Andrew Gallant's `grep-regex 0.1.15` from ripgrep, published source commit
+`669cb4c755db20b26c3af3d923c042ae224c7496`, through the unmodified
+`grep-matcher 0.1.10` matcher interface from the same commit. Both are
+dual-licensed under the Unlicense or the MIT license; LovelyCarve uses them
+under the MIT license. The vendored `grep-regex` carries four local patches
+(building from an HIR, structured build errors, inner literals without line
+search, the compiled HIR) listed in `src-tauri/vendor/grep-regex/LOVELYCARVE.md`.
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2015 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
 ## zip (ZIP container metadata)
 
 The Rust `zip` crate is used for ZIP evidence and Sercomm firmware metadata.
