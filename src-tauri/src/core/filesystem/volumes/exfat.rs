@@ -28,6 +28,7 @@ use exfat::{Item, Root};
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::find_partition;
 use crate::core::evidence::image::{DiskImage, Partition, Traced};
+use crate::core::filesystem::boot_sector::FoundBootSector;
 use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb, NodeKind};
 use crate::core::filesystem::volumes::exfat_recover as recover;
 use crate::core::filesystem::volumes::file_layout::FileLayouts;
@@ -59,6 +60,30 @@ pub fn parse_exfat_id(id: &str) -> Option<(ExfatSource, String)> {
         }
         _ => None,
     }
+}
+
+/// The boot sector an exFAT volume of `length_bytes` at `base_offset` reads
+/// its geometry from: the primary while it is valid, else the backup at
+/// sector 12. Fails when that copy does not describe a volume inside the
+/// partition.
+pub(crate) fn effective_boot_sector(
+    image: &Arc<DiskImage>,
+    base_offset: u64,
+    length_bytes: u64,
+) -> Result<FoundBootSector> {
+    let boot = recover::read_effective_boot_sector(image, base_offset)?;
+    let bytes_per_sector_shift = boot.bytes[108];
+    if !(9..=12).contains(&bytes_per_sector_shift) {
+        anyhow::bail!(Failure::corrupt("exFAT invalid boot sector"));
+    }
+    let declared_sectors = u64::from_le_bytes(boot.bytes[72..80].try_into()?);
+    if declared_sectors
+        .checked_mul(1u64 << bytes_per_sector_shift)
+        .is_none_or(|size| size > length_bytes)
+    {
+        anyhow::bail!("exFAT declared volume extends outside partition");
+    }
+    Ok(boot)
 }
 
 pub fn open_exfat_source(image: &Arc<DiskImage>, source: ExfatSource) -> Result<ExfatVolume> {
@@ -104,17 +129,7 @@ impl ExfatVolume {
         base_offset
             .checked_add(length_bytes)
             .ok_or_else(|| anyhow!(Failure::corrupt("exFAT partition end overflow")))?;
-        let boot = recover::read_effective_boot_sector(&image, base_offset)?;
-        if !(9..=12).contains(&boot[108]) {
-            anyhow::bail!(Failure::corrupt("exFAT invalid boot sector"));
-        }
-        let declared_sectors = u64::from_le_bytes(boot[72..80].try_into()?);
-        if declared_sectors
-            .checked_mul(1u64 << boot[108])
-            .is_none_or(|size| size > length_bytes)
-        {
-            anyhow::bail!("exFAT declared volume extends outside partition");
-        }
+        let boot = effective_boot_sector(&image, base_offset, length_bytes)?.bytes;
         let part = PartitionPart {
             image: Arc::clone(&image),
             base_offset,

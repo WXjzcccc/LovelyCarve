@@ -42,6 +42,20 @@ def png_chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
+def fat12_floppy():
+    """A 1.44 MB FAT12 floppy, built field by field, with an empty root directory."""
+    floppy = bytearray(2880 * 512)
+    floppy[0:3] = b"\xeb\x3c\x90"
+    floppy[3:11] = b"MSDOS5.0"
+    struct.pack_into("<HBHBHHBH", floppy, 11, 512, 1, 1, 2, 224, 2880, 0xF0, 9)
+    floppy[38] = 0x29
+    floppy[43:62] = b"RECOVERY   FAT12   "
+    floppy[510:512] = b"\x55\xaa"
+    for table in (512, 10 * 512):
+        floppy[table:table + 3] = b"\xf0\xff\xff"
+    return floppy
+
+
 def registry_hive():
     """A one-bin registry hive: ROOT\\Software with a REG_SZ value, and a key
     deleted from Software whose free cell still names it as the parent."""
@@ -415,7 +429,34 @@ export hello.txt -o "{exported}"
     ])
     assert isinstance(rows["preview"], str) and rows["preview"].endswith(".txt"), rows["preview"]
     assert not Path(rows["preview"]).exists(), "preview file leaked after the process ended"
-    print("CLI browsing tests passed: pages, cursors, tree, stat, ranges, strings, identify, text, shell scripts, preview cleanup")
+
+    # The evidence reports its sector size and partitions; a volume's root, its
+    # partition entry and the boot sector its reader uses.
+    floppy = root / "floppy.img"
+    floppy.write_bytes(bytes(fat12_floppy()))
+    rows = cli.results([
+        request("open", "evidence", "add", floppy, "--as", "floppy"),
+        request("show", "evidence", "show", "floppy"),
+        request("volume", "stat", "/floppy/part:0"),
+    ])
+    show = rows["show"]
+    assert (show["sectorSize"], show["partitionCount"], show["tableScheme"]) == (512, 1, "volume"), show
+    assert rows["volume"]["partition"] == {**show["partitions"][0], "sectorSize": 512}, rows["volume"]
+    assert rows["volume"]["bootSector"] == {
+        "copy": "primary", "sector": 0, "filesystem": "fat12", "oemName": "MSDOS5.0", "bytesPerSector": 512,
+        "sectorsPerCluster": 1, "clusterSize": 512, "reservedSectors": 1, "fatCount": 2, "sectorsPerFat": 9,
+        "rootEntryCount": 224, "totalSectors": 2880, "hiddenSectors": 0, "mediaDescriptor": 0xF0,
+        "rootDirectoryCluster": None, "rootDirectorySector": 19, "dataStartSector": 33, "clusterCount": 2847,
+        "fsInfoSector": None, "backupBootSector": None, "volumeSerial": "0000-0000", "volumeLabel": "RECOVERY",
+        "fileSystemType": "FAT12",
+    }, rows["volume"]["bootSector"]
+    image = ("--image", floppy)
+    shown = cli.run(*image, "evidence", "show").stdout
+    assert "逻辑扇区大小  512 字节" in shown and "分区数        1" in shown, shown
+    volume = cli.run(*image, "stat", "/floppy/part:0").stdout
+    assert "FAT 表数量" in volume and "根目录起始扇区（卷内）  19" in volume, volume
+    print("CLI browsing tests passed: pages, cursors, tree, stat, ranges, strings, identify, text, shell scripts, "
+          "preview cleanup, sector size, partition entries and boot sectors")
 
 
 def test_analysis(cli, root):
@@ -647,15 +688,7 @@ def test_carving(cli, root):
 
     # File system recovery shares the scan: a deleted FAT12 entry is listed and
     # exported by its candidate number.
-    floppy = bytearray(2880 * 512)
-    floppy[0:3] = b"\xeb\x3c\x90"
-    floppy[3:11] = b"MSDOS5.0"
-    struct.pack_into("<HBHBHHBH", floppy, 11, 512, 1, 1, 2, 224, 2880, 0xF0, 9)
-    floppy[38] = 0x29
-    floppy[43:62] = b"RECOVERY   FAT12   "
-    floppy[510:512] = b"\x55\xaa"
-    for table in (512, 10 * 512):
-        floppy[table:table + 3] = b"\xf0\xff\xff"
+    floppy = fat12_floppy()
     entry = 19 * 512
     floppy[entry:entry + 12] = b"\xe5ELETED TXT\x20"
     struct.pack_into("<HI", floppy, entry + 26, 2, 5)

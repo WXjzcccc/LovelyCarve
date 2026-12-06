@@ -126,8 +126,8 @@ pub enum Command {
     /// List a directory tree recursively.
     #[command(about = "递归列出目录树")]
     Tree(browse::TreeArgs),
-    /// Show file or directory properties.
-    #[command(about = "文件或目录的属性")]
+    /// Show file or directory properties. A volume root also shows its partition table entry and boot sector parameters.
+    #[command(about = "文件或目录的属性；卷的根目录另给出分区表项与引导扇区参数")]
     Stat(browse::StatArgs),
     /// Write the file's original bytes.
     #[command(about = "输出文件内容（原始字节）")]

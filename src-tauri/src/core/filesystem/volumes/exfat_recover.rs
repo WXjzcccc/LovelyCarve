@@ -16,6 +16,7 @@ use anyhow::{anyhow, Result};
 
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::DiskImage;
+use crate::core::filesystem::boot_sector::{BootSectorCopy, FoundBootSector};
 use crate::core::filesystem::tree::fs_tree::{FsDataRun, Mactb};
 
 const SLOT_LEN: usize = 32;
@@ -335,12 +336,12 @@ fn file_entry_timestamps(slot: &[u8]) -> Mactb {
 pub(super) fn read_effective_boot_sector(
     image: &Arc<DiskImage>,
     base_offset: u64,
-) -> Result<[u8; 512]> {
+) -> Result<FoundBootSector> {
     let primary = image
         .read_range(base_offset, BOOT_SECTOR_LEN)
         .map_err(|err| anyhow!("exFAT boot sector read: {err}"))?;
     if exfat_boot_looks_valid(&primary) {
-        return boot_sector_array(&primary);
+        return boot_sector_array(&primary).map(FoundBootSector::primary);
     }
     // The backup VBR is a faithful copy: every region offset still resolves
     // relative to `base_offset`, only the BPB bytes come from sector 12.
@@ -355,10 +356,14 @@ pub(super) fn read_effective_boot_sector(
         .ok_or_else(|| anyhow!(Failure::corrupt("exFAT backup offset overflow")))?;
     if let Ok(backup) = image.read_range(backup_offset, BOOT_SECTOR_LEN) {
         if exfat_boot_looks_valid(&backup) {
-            return boot_sector_array(&backup);
+            return Ok(FoundBootSector {
+                copy: BootSectorCopy::Backup,
+                sector: Some(EXFAT_BACKUP_BOOT_SECTOR),
+                bytes: boot_sector_array(&backup)?,
+            });
         }
     }
-    boot_sector_array(&primary)
+    boot_sector_array(&primary).map(FoundBootSector::primary)
 }
 
 /// An intact exFAT boot sector carries the `"EXFAT   "` filesystem name at

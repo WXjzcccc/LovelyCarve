@@ -131,6 +131,7 @@ fn application_builder() -> tauri::Builder<tauri::Wry> {
             commands::filesystem::filesystem_streams::fs_stream_preview,
             commands::filesystem::filesystem_streams::fs_stream_export,
             commands::filesystem::filesystem_streams::fs_dir_stats,
+            commands::filesystem::filesystem_volume::fs_boot_sector,
             commands::filesystem::filesystem_analysis::fs_digest,
             commands::filesystem::filesystem_analysis::fs_identify_type,
             commands::filesystem::digests::fs_digest_load,

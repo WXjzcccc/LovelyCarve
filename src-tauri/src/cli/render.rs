@@ -90,6 +90,25 @@ pub fn table_rows(header: Vec<String>, rows: Vec<Vec<String>>) -> String {
     lines.join("\n") + "\n"
 }
 
+/// `label  value` lines, the values aligned after the widest label, each line
+/// starting with `indent`.
+pub fn fields(rows: &[(&str, String)], indent: &str) -> String {
+    let width = rows
+        .iter()
+        .map(|(label, _)| text::display_width(label))
+        .max()
+        .unwrap_or(0);
+    let mut out = String::new();
+    for (label, shown) in rows {
+        let padding = " ".repeat(width - text::display_width(label) + 2);
+        out.push_str(&format!(
+            "{indent}{}{padding}{shown}\n",
+            output::bold(label)
+        ));
+    }
+    out
+}
+
 /// Bytes as people read them, with the exact count for small values.
 pub fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -284,5 +303,9 @@ mod tests {
         );
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(10 * 1024 * 1024), "10.0 MiB");
+        assert_eq!(
+            fields(&[("每扇区字节数", "512".into()), ("FAT", "2".into())], "  "),
+            "  每扇区字节数  512\n  FAT           2\n"
+        );
     }
 }

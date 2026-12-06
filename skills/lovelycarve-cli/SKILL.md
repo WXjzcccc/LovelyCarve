@@ -78,6 +78,7 @@ Read only the sections of [workflows.md](references/workflows.md) the task needs
 | Task | Start here |
 | --- | --- |
 | Cases, evidence, the backend, scripts | [Cases and the backend](references/workflows.md#cases-evidence-and-the-backend), [batch](references/workflows.md#batch-requests), [shell](references/workflows.md#the-shell) |
+| Sector size, partitions, FAT / exFAT / NTFS boot sector values | [Disk and file system parameters](references/workflows.md#disk-and-file-system-parameters) |
 | Page, filter, count or reshape a result | [Pages, projection and jq](references/workflows.md#pages-projection-and-jq) |
 | Find a file, read text, parse a database | [Find and read files](references/workflows.md#find-and-read-files), [filename globs](references/workflows.md#filename-globs) |
 | Search file contents | [Content search](references/workflows.md#content-search) |

@@ -107,9 +107,9 @@ pub struct Partition {
     /// Unique GPT partition GUID as canonical `Uuid` bytes. Only GPT entries have `Some`. MBR
     /// entries, LUKS/LVM/MDADM containers, and whole-disk volumes use `None`. Match Windows
     /// `MountedDevices` entries with the `DMIO:ID:` prefix to recover source drive letters. See
-    /// `core::analysis::identify::win_drive_letters`. `#[serde(default)]` keeps the `ImageInfo`
-    /// wire format backward compatible.
-    #[serde(default)]
+    /// `core::analysis::identify::win_drive_letters`. On the wire it is the uppercase GUID text
+    /// the disk GUID is written in (`gpt::guid_text`).
+    #[serde(default, with = "gpt::guid_text")]
     pub unique_guid: Option<[u8; 16]>,
     /// Filesystem geometry from an Amiga RDB DosEnvec. Kept with the leaf
     /// partition when nested tables are flattened; source offsets stay in the

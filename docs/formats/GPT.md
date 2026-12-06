@@ -47,7 +47,7 @@ GPT 由独立的纯 Rust 实现读取，不引入 libvsgpt 源码、DLL、Python
 | 可浏览 ID | int 索引，raw entry_index 为 u32 | raw 槽位保留 u32；既有 u8 ID 可表示 256 个有效分区，第 257 个投影明确报错，不回绕 |
 | 空表 | entry_count 0 返回成功；全空槽可打开 | 有效空表认领 GPT；未验证且无有效条目的候选不认领 |
 | 空槽 | type GUID 全零跳过 | 相同；非空但范围无效的条目保留原始字段并设置 valid=false |
-| GUID 字节序 | API 返回磁盘混合端序的 16 字节 | `Uuid::from_bytes_le` 解码为 canonical UUID；`to_bytes_le` 可取回磁盘布局；IPC unique_guid 仍用 canonical 字节 |
+| GUID 字节序 | API 返回磁盘混合端序的 16 字节 | `Uuid::from_bytes_le` 解码为 canonical UUID；`to_bytes_le` 可取回磁盘布局；IPC 与 CLI 的 `unique_guid` 写成与 `disk_id` 相同的大写 GUID 文本 |
 | 属性与名称 | entry reader 解码属性和 72 字节名称；公开 partition API 不提供两者 | 全部属性与原始 UTF-16 常驻；有效名称投影，非法代理对保留原单元并告警，不丢掉整个分区 |
 | 单扇区分区 | 允许 end == start；长度为 end-start+1 | 相同，包含单扇区分区 |
 | 完整范围 | 检查起点和尾点，但 end == sector_count 未被拒绝，且未检查 usable end | 要求尾点 < sector_count、完整范围落在声明可用区内；不能覆盖选用头、备份头或选用数组 |

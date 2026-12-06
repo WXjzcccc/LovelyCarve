@@ -1,5 +1,6 @@
 //! filesystem domain modules.
 
+pub mod boot_sector;
 pub mod deleted;
 pub mod docker;
 pub mod evidence_session;

@@ -1,4 +1,6 @@
 //! `evidence`: what the workspace holds, each item under its alias.
+mod show;
+
 use clap::{Args, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -34,8 +36,8 @@ pub enum EvidenceCommand {
     /// Open evidence. With a case, register the item and build volume indexes in the background.
     #[command(about = "打开检材；有案件时登记进案件并在后台建立卷索引")]
     Add(AddArgs),
-    /// Show evidence format, size, partitions, and acquisition metadata.
-    #[command(about = "检材的格式、大小、分区与采集元数据")]
+    /// Show evidence format, size, logical sector size, partitions, and acquisition metadata.
+    #[command(about = "检材的格式、大小、逻辑扇区大小、分区与采集元数据")]
     Show(AliasArg),
     /// Close runtime evidence without modifying the case. Closing source evidence also closes its derived items.
     #[command(about = "在当前进程中关闭检材（不改动案件）；关闭源检材也关闭由它派生的检材")]
@@ -240,11 +242,7 @@ pub async fn run(exec: &Exec, args: EvidenceArgs) -> Result<Output, CliError> {
             )
             .await
             .map_err(operation("image_info"))?;
-            let mut value = serde_json::to_value(crate::cli::wire::Camel(info))?;
-            value["alias"] = json!(evidence.alias);
-            value["address"] = json!(format!("/{}", evidence.alias));
-            value["inCase"] = json!(evidence.in_case);
-            Ok(Output::json(value))
+            Ok(Output::json(evidence_value(&evidence, info)?))
         }
         EvidenceCommand::Close(alias) => {
             let evidence = exec.resolve(&alias.alias).await?;
@@ -329,8 +327,9 @@ fn flattened(value: &impl Serialize) -> Result<Value, CliError> {
     }
 }
 
-/// One `evidence add` result row.
-fn added_row(evidence: &Evidence, info: ImageInfo) -> Result<Value, CliError> {
+/// An evidence item with its alias, address and partition count: the
+/// `evidence show` result and an `evidence add` row.
+fn evidence_value(evidence: &Evidence, info: ImageInfo) -> Result<Value, CliError> {
     let partitions = info.partitions.len();
     let mut value = serde_json::to_value(crate::cli::wire::Camel(info))?;
     value["alias"] = json!(evidence.alias);
@@ -371,7 +370,7 @@ async fn add_evidence(exec: &Exec, add: AddArgs) -> Result<Output, CliError> {
         let (evidence, info) = exec
             .add(&locator, add.alias.as_deref(), LoadOptions::default())
             .await?;
-        added.push(added_row(&evidence, info)?);
+        added.push(evidence_value(&evidence, info)?);
     }
     for path in &add.paths {
         let options = LoadOptions {
@@ -395,7 +394,7 @@ async fn add_evidence(exec: &Exec, add: AddArgs) -> Result<Output, CliError> {
         let (evidence, info) = exec
             .add(&path.text(), add.alias.as_deref(), options)
             .await?;
-        added.push(added_row(&evidence, info)?);
+        added.push(evidence_value(&evidence, info)?);
     }
     let mut result = json!({ "items": added });
     if add.wait {
@@ -492,6 +491,7 @@ pub fn render(args: &EvidenceArgs, value: &Value) -> Option<String> {
             }
             Some(out)
         }
+        Some(EvidenceCommand::Show(_)) => Some(show::render(value)),
         _ => None,
     }
 }

@@ -6,6 +6,7 @@ Read the sections the task needs. `lovelycarve-cli` means the executable resolve
 
 - [Cases, evidence and the backend](#cases-evidence-and-the-backend)
   - [Links for the examiner](#links-for-the-examiner)
+  - [Disk and file system parameters](#disk-and-file-system-parameters)
 - [Shells, quoting and Git Bash](#shells-quoting-and-git-bash)
 - [Pages, projection and jq](#pages-projection-and-jq)
 - [Batch requests](#batch-requests)
@@ -89,6 +90,17 @@ lovelycarve-cli -C "<case-dir>" case link /nas/@ntfs:part:0:42 --jq '.link'
 ```
 
 Put the link next to each finding a person will review. A link names the case by its uid and the node by ID, so it stays valid while the case and its indexes do; it carries no host paths. The desktop app cannot open a case while its backend runs: `case close` it before the examiner follows the links.
+
+### Disk and file system parameters
+
+`evidence show` gives the logical sector size (`sectorSize`, the unit of every `startLba` and `lengthLba`), `partitionCount`, the partition table (`tableScheme`, `diskId`, each partition's start, length, label and GPT `uniqueGuid`) and the EWF acquisition metadata. `stat` on the root of a partition's volume adds its `partition` entry and, for FAT12/16/32, exFAT and NTFS, `bootSector`: bytes per sector, sectors per cluster, cluster size, reserved sectors, FAT count and size, hidden sectors, total sectors, the root directory's first cluster (`rootDirectoryCluster`; FAT12/16 have `rootDirectorySector` instead), the volume serial, and NTFS's `mftCluster` and record sizes:
+
+```text
+lovelycarve-cli -C "<case-dir>" evidence show nas --jq '{sectorSize, partitionCount, partitions: [.partitions[] | {id, kind, startLba, lengthLba, uniqueGuid}]}'
+lovelycarve-cli -C "<case-dir>" stat /nas/part:0 --jq '.bootSector | {copy, bytesPerSector, sectorsPerCluster, reservedSectors, fatCount, rootDirectoryCluster, hiddenSectors}'
+```
+
+`bootSector.copy` names the copy the reader uses: report `backup` (the primary is invalid; `sector` is the backup's) or `reconstructed` (no stored copy is valid), since the primary's values may differ. Sector numbers in `bootSector` count from the volume's first sector; the partition table's start and the boot sector's hidden sectors record the same place, so a difference is worth reporting. `bootSectorError` instead means that reading the boot sector met zero-filled unreadable sectors or that no copy is valid.
 
 ## Shells, quoting and Git Bash
 

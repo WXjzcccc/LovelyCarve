@@ -14,7 +14,7 @@ NTFS 由 vendored `ntfs` crate 加本地取证适配层读取，不加载 libfsn
 
 | 能力 | libfsntfs | LovelyCarve 当前实现与入口 | 验证 |
 | --- | --- | --- | --- |
-| NTFS 3.0 / 3.1、BPB、扇区/簇/记录尺寸、卷号 | 支持只读 | `Ntfs` + `NtfsVolume::volume_metadata` | vendor NTFS 真实格式样本、主工程合成卷 |
+| NTFS 3.0 / 3.1、BPB、扇区/簇/记录尺寸、卷号 | 支持只读 | `Ntfs` + `NtfsVolume::volume_metadata`；BPB 原值（每簇扇区数含超过 64 KiB 簇的负指数写法、`$MFT` / `$MFTMirr` 起始簇号、记录尺寸、64 位卷序列号）由 `fs_boot_sector` 给出，CLI 为 `stat` 卷的根目录 | vendor NTFS 真实格式样本、主工程合成卷、`filesystem/boot_sector_tests.rs` |
 | 卷名、版本、卷状态 | 支持 | `volume_metadata` 保留原始 flags | 卷 3 驻留属性回归 |
 | MFT 按记录读取、序列号、基记录引用、LSN、分配状态 | 支持 | 缓存 MFT run map；`record_metadata` | 跨 MFT 扩展记录、普通卷回归 |
 | `$MFT` 自身的 `$ATTRIBUTE_LIST` | 支持 | 从已可映射前缀读取扩展，避免递归重入 | 合成分裂 MFT；断链/不连续明确失败 |

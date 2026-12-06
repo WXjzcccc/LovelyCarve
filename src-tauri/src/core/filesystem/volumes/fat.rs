@@ -32,6 +32,7 @@ use crate::core::evidence::image::find_partition;
 use crate::core::evidence::image::{DiskImage, Partition, Traced};
 use crate::core::evidence::partitions::fat::recover_fat32_boot_sector;
 use crate::core::evidence::partitions::PartitionSlice;
+use crate::core::filesystem::boot_sector::{BootSectorCopy, FoundBootSector};
 use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb, NodeKind};
 use crate::core::filesystem::volumes::fat_deleted::{self as recover, FatGeom, FatTable};
 use crate::core::filesystem::volumes::file_layout::FileLayouts;
@@ -98,23 +99,13 @@ impl FatVolume {
             .length_lba
             .checked_mul(sector_size)
             .ok_or_else(|| anyhow!(Failure::corrupt("FAT partition length overflow")))?;
-        let boot_sector_override =
-            find_fat32_recovered_boot_sector(&image, base_offset, length_bytes, sector_size)?;
-        let boot = match &boot_sector_override {
-            Some(boot) => boot.to_vec(),
-            None => image.read_range(base_offset, 512)?,
-        };
-        if !is_valid_fat_boot_sector(&boot, length_bytes) {
-            anyhow::bail!(Failure::corrupt(
-                "FAT invalid boot sector or volume outside partition"
-            ));
-        }
+        let boot = effective_boot_sector(&image, base_offset, length_bytes)?;
         let volume = Self {
             image,
             partition_id: partition.id,
             base_offset,
             length_bytes,
-            boot_sector_override,
+            boot_sector_override: (boot.copy != BootSectorCopy::Primary).then_some(boot.bytes),
             allocation: OnceLock::new(),
             root: Mutex::default(),
             layouts: Mutex::default(),
@@ -449,29 +440,52 @@ impl Write for PartitionCursor {
     }
 }
 
-fn find_fat32_recovered_boot_sector(
+/// The boot sector a FAT volume of `length_bytes` at `base_offset` reads its
+/// geometry from: the primary while it is valid, else the FAT32 backup, else
+/// one rebuilt from the volume. Fails when that copy does not describe a
+/// volume inside the partition.
+pub(crate) fn effective_boot_sector(
     image: &DiskImage,
     base_offset: u64,
     length_bytes: u64,
-    sector_size: u64,
-) -> Result<Option<[u8; BOOT_SECTOR_LEN]>> {
-    if length_bytes < (FAT32_BACKUP_BOOT_SECTOR + 1) * sector_size {
-        return Ok(None);
-    }
-
+) -> Result<FoundBootSector> {
+    let invalid = || {
+        anyhow!(Failure::corrupt(
+            "FAT invalid boot sector or volume outside partition"
+        ))
+    };
     let primary = image.read_range(base_offset, BOOT_SECTOR_LEN)?;
-    if is_valid_fat_boot_sector(&primary, length_bytes) {
-        return Ok(None);
+    let boot = match replacement_boot_sector(image, &primary, base_offset, length_bytes)? {
+        Some(replacement) => replacement,
+        None => FoundBootSector::primary(primary.try_into().map_err(|_| invalid())?),
+    };
+    if !is_valid_fat_boot_sector(&boot.bytes, length_bytes) {
+        return Err(invalid());
     }
+    Ok(boot)
+}
 
-    if read_u16(&primary, 22).is_some_and(|size| size != 0) {
+/// The copy a FAT32 volume reads in place of an invalid `primary`: its backup
+/// boot sector, else one rebuilt from the volume. `None` keeps the primary.
+fn replacement_boot_sector(
+    image: &DiskImage,
+    primary: &[u8],
+    base_offset: u64,
+    length_bytes: u64,
+) -> Result<Option<FoundBootSector>> {
+    let sector_size = image.sector_size as u64;
+    if length_bytes < (FAT32_BACKUP_BOOT_SECTOR + 1) * sector_size
+        || is_valid_fat_boot_sector(primary, length_bytes)
+        // Only FAT32 keeps a backup boot sector.
+        || read_u16(primary, 22).is_some_and(|size| size != 0)
+    {
         return Ok(None);
     }
-    let logical_sector = read_u16(&primary, 11)
+    let logical_sector = read_u16(primary, 11)
         .filter(|size| matches!(size, 512 | 1024 | 2048 | 4096 | 8192 | 16384 | 32768))
         .map(u64::from)
         .unwrap_or(sector_size);
-    let backup_sector = read_u16(&primary, 50)
+    let backup_sector = read_u16(primary, 50)
         .filter(|sector| *sector > 0 && *sector != u16::MAX)
         .map(u64::from)
         .unwrap_or(FAT32_BACKUP_BOOT_SECTOR);
@@ -480,14 +494,25 @@ fn find_fat32_recovered_boot_sector(
     }
     let backup_offset = base_offset + backup_sector * logical_sector;
     let backup = image.read_range(backup_offset, BOOT_SECTOR_LEN)?;
-    if !is_valid_fat_boot_sector(&backup, length_bytes) {
-        let slice = PartitionSlice::new(image, base_offset, length_bytes);
-        return recover_fat32_boot_sector(&slice, length_bytes, sector_size);
+    if is_valid_fat_boot_sector(&backup, length_bytes) {
+        if let Ok(bytes) = <[u8; BOOT_SECTOR_LEN]>::try_from(backup.as_slice()) {
+            return Ok(Some(FoundBootSector {
+                copy: BootSectorCopy::Backup,
+                sector: Some(backup_sector),
+                bytes,
+            }));
+        }
     }
-
-    let mut boot_sector = [0u8; BOOT_SECTOR_LEN];
-    boot_sector.copy_from_slice(&backup);
-    Ok(Some(boot_sector))
+    let slice = PartitionSlice::new(image, base_offset, length_bytes);
+    Ok(
+        recover_fat32_boot_sector(&slice, length_bytes, sector_size)?.map(|bytes| {
+            FoundBootSector {
+                copy: BootSectorCopy::Reconstructed,
+                sector: None,
+                bytes,
+            }
+        }),
+    )
 }
 
 fn is_valid_fat_boot_sector(bytes: &[u8], volume_size: u64) -> bool {

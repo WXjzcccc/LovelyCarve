@@ -1,5 +1,7 @@
 //! `volumes`, `ls`, `tree` and `stat`: browsing over the index-first
 //! directory pages, with every entry carrying the address it can be read by.
+mod volume;
+
 use std::collections::HashMap;
 
 use clap::{Args, ValueEnum};
@@ -475,6 +477,9 @@ pub async fn stat(
             );
         }
     }
+    if let [(_, volume)] = target.location.as_slice() {
+        volume::describe(exec, target.image_id(), volume, &mut value).await?;
+    }
     if args.content && !target.location.is_empty() {
         let content = crate::commands::preview::filesystem_preview::fs_stat(
             exec.state(),
@@ -863,19 +868,8 @@ pub fn render_stat(value: &Value) -> String {
             ));
         }
     }
-    let width = rows
-        .iter()
-        .map(|(label, _)| crate::cli::text::display_width(label))
-        .max()
-        .unwrap_or(0);
-    let mut out = String::new();
-    for (label, shown) in rows {
-        let padding = " ".repeat(width - crate::cli::text::display_width(label) + 2);
-        out.push_str(&format!(
-            "{}{padding}{shown}\n",
-            crate::cli::output::bold(label)
-        ));
-    }
+    let mut out = render::fields(&rows, "");
+    out.push_str(&volume::render(value));
     if value["content"].is_object() {
         out.push('\n');
         out.push_str(&render::outline(&json!({"content": value["content"]})));

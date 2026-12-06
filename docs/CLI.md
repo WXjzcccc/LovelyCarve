@@ -100,7 +100,7 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 | `case rm <目录>` | 删除案件目录中由 LovelyCarve 创建的台账、检材数据与暂存区；先确认，后台进程运行时拒绝 |
 | `evidence add <检材路径>… [--as 别名] [--wait]` | 打开检材；有案件时登记进案件并在后台建立卷索引 |
 | `evidence add --nested <地址>… [--as 别名] [--wait]` | 不导出，直接把检材内的镜像文件（E01、VMDK、VHD、RAW 等）打开为检材 |
-| `evidence ls` / `evidence show [别名]` | 检材与别名 / 一份检材的格式、大小、分区与采集元数据 |
+| `evidence ls` / `evidence show [别名]` | 检材与别名 / 一份检材的格式、大小、逻辑扇区大小（`sectorSize`，分区表的扇区号以它为单位）、分区数（`partitionCount`）、分区表（起止扇区、GUID）与采集元数据 |
 | `evidence close <别名>` | 在当前进程中关闭检材（不改动案件），同时关闭由它派生的检材 |
 | `evidence rm <别名>` | 从案件中移除检材及其卷索引、搜索与分析结果；先确认 |
 | `volumes [别名]` | 分区与卷：文件系统、加密状态与索引状态 |
@@ -192,7 +192,7 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 | --- | --- |
 | `ls [地址] [-l] [--limit N] [--cursor 游标] [--all] [--sort 键] [--desc] [--deleted \| --no-deleted] [--ext 扩展名]` | 列目录，每页默认 200 条（1–5000）；`nextCursor` 非空时用 `--cursor` 继续，`--all` 读取全部页；`-l` 同时显示节点 ID、inode 与全部时间；排序与过滤在后端执行，目录总在文件之前。`ls /` 列出检材，`ls /<别名>` 列出分区与卷；对文件 `ls` 显示该文件 |
 | `tree <地址> [--depth N] [--name 文本] [--limit N]` | 递归列出目录树：深度默认 2（上限 128），`--name` 忽略大小写包含匹配，最多检查 `--limit` 个条目（默认 10000）；`truncated` 为真表示遍历提前停止 |
-| `stat <地址> [--content]` | 属性：名称、类型、大小、inode、时间、删除状态、链接目标、节点 ID 与上级地址；`--content` 加上 MIME、魔数、熵与数据运行段 |
+| `stat <地址> [--content]` | 属性：名称、类型、大小、inode、时间、删除状态、链接目标、节点 ID 与上级地址；`--content` 加上 MIME、魔数、熵与数据运行段。卷的根目录另给出分区表项与引导扇区参数，见下文 |
 | `cat <地址> [--offset N] [--length N] [--member 成员] [--stream 流名]` | 原始字节；`--member` 读取 ZIP 成员，`--stream` 读取命名数据流 |
 | `text <地址> [--encoding 标签] [--offset N] [--max-bytes N]` | 识别编码并解码为 UTF-8，每段最多 2 MiB 源字节；`nextOffset` 非空时用 `--offset` 继续（文本输出在标准错误提示续读位置），段末被截断的字符留给下一段，后续段沿用文件开头识别出的编码；`--encoding gbk` 等 WHATWG 标签跳过识别 |
 | `strings <地址> [--encoding ascii\|utf-8\|utf-16le\|utf-16be] [--min-length N] [--offset N] [--length N] [--limit N]` | 可打印字符串及其文件内偏移 |
@@ -205,6 +205,14 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 `hash` 采用容错并报告策略：读到坏扇区时仍返回摘要，结果中的 `readFaultsDetected`、`syntheticBytes`、`badRegions` 描述以零填充的源盘区间，并以 2 退出；该摘要不代表完整原文件，`truncated: false` 也不表示没有读故障。报告覆盖本次操作命中的源盘绝对区间；格式定义的稀疏零区不算读故障。`cat` 的字节流不能附带审计，因此遇到读故障时以 `readFaultsDetected` 失败（退出码 1），标准输出中可能已有部分数据，必须丢弃；需要保留容错数据与审计报告时用 `export`。
 
 浏览命令优先查询案件卷索引或本进程的临时索引，未被索引覆盖的目录（包括建立索引时读不出的）回退到实时读取。`ls`、`tree`、`stat` 按[文件时间与时区](#文件时间与时区)显示时间。
+
+**卷参数。** `stat /<别名>/part:N`（分区的根目录，锁定的分区为 `unsupported:N`）加上 `partition`：该分区的分区表项（`startLba`、`lengthLba`、`label`、`uniqueGuid`，以及这些扇区号所用的镜像扇区大小 `sectorSize`）。FAT12/16/32、exFAT 与 NTFS 卷另有 `bootSector`，参数取自读取器实际使用的那份引导扇区：`copy` 为 `primary`（主引导扇区）、`backup`（主引导扇区无效时改用的备份，`sector` 为它在卷内的扇区号：FAT32 默认 6，exFAT 为 12）或 `reconstructed`（主、备份都无效，由卷的其他结构重建）。各文件系统的字段（`filesystem` 为 `fat12` / `fat16` / `fat32` / `exfat` / `ntfs`）：
+
+- FAT：`oemName`、`bytesPerSector`、`sectorsPerCluster`、`clusterSize`、`reservedSectors`、`fatCount`、`sectorsPerFat`、`rootEntryCount`（FAT12/16）、`totalSectors`、`hiddenSectors`、`mediaDescriptor`、`rootDirectoryCluster`（FAT32）、`rootDirectorySector`、`dataStartSector`、`clusterCount`、`fsInfoSector` 与 `backupBootSector`（FAT32）、`volumeSerial`、`volumeLabel`、`fileSystemType`（后三项在扩展引导记录中有记录时给出）。
+- exFAT：`bytesPerSector`、`sectorsPerCluster`、`clusterSize`、`fatCount`、`fatOffset`、`sectorsPerFat`、`clusterHeapOffset`、`clusterCount`、`rootDirectoryCluster`、`rootDirectorySector`、`totalSectors`、`partitionOffset`、`volumeSerial`、`revision`、`volumeFlags`、`percentInUse`。
+- NTFS：`oemName`、`bytesPerSector`、`sectorsPerCluster`、`clusterSize`、`totalSectors`、`hiddenSectors`、`mediaDescriptor`、`mftCluster`、`mftMirrorCluster`、`fileRecordSize`、`indexRecordSize`、`volumeSerial`（16 位十六进制）。
+
+`clusterSize`、`clusterCount`、`rootDirectorySector` 与 FAT 的 `dataStartSector` 由字段算出，其余是引导扇区中的字段值：exFAT 的每扇区字节数与每簇扇区数由存储的 2 的幂指数换算，NTFS 的每簇扇区数（超过 64 KiB 的簇以负指数存储）与两种记录大小按 NTFS 的编码换算，卷序列号按 Windows 的写法显示。卷内的扇区号从卷的第一个扇区算起、以引导扇区的每扇区字节数为单位；每扇区字节数与镜像扇区大小相同、卷也未加密时，加上分区的 `startLba` 即镜像中的扇区号。分区表的起始扇区与引导扇区的隐藏扇区数（exFAT 为 `partitionOffset`）记录的是同一位置，两者不一致时可能被改动过。读取引导扇区时遇到以零填充的坏扇区，或者读取器找不到可用的副本时，没有 `bootSector`，改为 `bootSectorError`（`code` 与 `message`）。其他文件系统、锁定的分区与多设备文件系统的成员设备只有 `partition`，LVM 逻辑卷两项都没有。
 
 **结构化文件。** `inspect <地址>` 解析 SQLite、Realm、ZIP、CSV、可执行文件（PE / ELF / Mach-O / ar）、GGUF、Vim 交换文件、KeePass KDBX、Windows 事件日志（`evtx`，输出概况）、注册表配置单元（`registry`，输出概况与根键）与属性列表（`plist`），`--as` 在类型不明确时指定解析器；事件记录、注册表键、值与搜索经 `rpc fs_evtx_records`、`fs_evtx_event`、`fs_registry_key`、`fs_registry_value`、`fs_registry_search` 读取，见 [EVTX](formats/EVTX.md) 与 [注册表](formats/REGISTRY.md)。KDBX 不给凭据时输出外部头部（版本、加密算法、压缩、密钥派生参数、种子与头部 SHA-256）；`--password @文件`（或 `-`、终端输入）、`--keyfile <主机文件>`、`--transformed-key @文件` 解密并输出群组、条目、历史版本、附件与元数据，受保护的值按明文输出。凭据错误以 `invalidInput` 失败，见 [KDBX](formats/KDBX.md)。SQLite 另有：
 

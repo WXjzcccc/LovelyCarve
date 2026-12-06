@@ -17,4 +17,5 @@ pub mod filesystem_page;
 pub mod filesystem_snapshot_index;
 pub mod filesystem_source;
 pub mod filesystem_streams;
+pub mod filesystem_volume;
 pub mod ftypes;

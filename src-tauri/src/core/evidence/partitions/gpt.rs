@@ -139,6 +139,33 @@ fn guid_to_kind(guid: Uuid) -> PartitionKind {
     }
 }
 
+/// A unique partition GUID on the wire: the uppercase `8-4-4-4-12` text the
+/// disk GUID (`DetectedTable::disk_id`) is written in, not sixteen numbers.
+pub(super) mod guid_text {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use uuid::Uuid;
+
+    pub fn serialize<S: Serializer>(
+        guid: &Option<[u8; 16]>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        guid.map(|bytes| format!("{:X}", Uuid::from_bytes(bytes).hyphenated()))
+            .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<[u8; 16]>, D::Error> {
+        Option::<String>::deserialize(deserializer)?
+            .map(|text| {
+                Uuid::parse_str(&text)
+                    .map(Uuid::into_bytes)
+                    .map_err(serde::de::Error::custom)
+            })
+            .transpose()
+    }
+}
+
 /// Decode the on-disk GPT type-GUID byte order (3 little-endian fields + an
 /// 8-byte big-endian tail) into a canonical [`Uuid`]. `pub(crate)` so the
 /// drive-letter recovery (`core::analysis::identify::win_drive_letters`) can decode the GUID that
@@ -367,6 +394,39 @@ mod tests {
         let partition = raw.project(0).expect("partition");
         let expected = uuid_from_disk_bytes(&on_disk_unique).unwrap();
         assert_eq!(partition.unique_guid, Some(*expected.as_bytes()));
+    }
+
+    #[test]
+    fn unique_guids_travel_as_uppercase_guid_text() {
+        let mut entry = vec![0u8; 128];
+        entry[0..16].copy_from_slice(&[1u8; 16]);
+        entry[16..32].copy_from_slice(&[
+            0xDD, 0xCC, 0xBB, 0xAA, 0x22, 0x11, 0x44, 0x33, 0x55, 0x66, 0x77, 0x88, 0x99, 0x00,
+            0x12, 0x34,
+        ]);
+        entry[32..40].copy_from_slice(&100u64.to_le_bytes());
+        entry[40..48].copy_from_slice(&199u64.to_le_bytes());
+        let partition = GptEntry::decode(&entry, 0, 0)
+            .expect("entry")
+            .project(0)
+            .expect("partition");
+        let wire = serde_json::to_value(&partition).unwrap();
+        assert_eq!(
+            wire["unique_guid"],
+            serde_json::json!("AABBCCDD-1122-3344-5566-778899001234")
+        );
+        assert_eq!(
+            serde_json::from_value::<Partition>(wire).unwrap(),
+            partition
+        );
+
+        let without = Partition {
+            unique_guid: None,
+            ..partition
+        };
+        let wire = serde_json::to_value(&without).unwrap();
+        assert_eq!(wire["unique_guid"], serde_json::Value::Null);
+        assert_eq!(serde_json::from_value::<Partition>(wire).unwrap(), without);
     }
 
     #[test]
