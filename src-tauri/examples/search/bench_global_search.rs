@@ -10,6 +10,7 @@
 //! just run-example-fast bench_global_search <image> <work_dir> [options]
 //! --keys a,b           Comma-separated keywords (default: password)
 //! --regex R            Regular expression (repeatable)
+//! --hex H              Hex pattern (repeatable)
 //! --codepages A,B      Encodings (UI defaults: UTF-8, GBK, UTF-16LE, UTF-16BE)
 //! --match-case         Match case
 //! --per-file-cap N     Max hits per file (default: 100)
@@ -29,6 +30,11 @@
 //!                      matches at the recorded byte offset.
 //! --result-digest      Print the canonical SHA-256 of all results, ignoring scheduling-dependent
 //!                      hit_seq. This lets us compare hits, encodings, context, and per-file counts.
+//!                      `digest0` leaves out the match positions, as builds before them wrote.
+//! --time-queries N     Time what the results page asks of a finished search, N times each:
+//!                      pages (sorted, filtered, the files view, the last page), facets and a
+//!                      full export
+//!   --query-keyword K    keyword of the filtered page (default: the first pattern)
 //! --verify N           Sample N files plus every file at least 128 MiB. Compare SHA-256 from
 //!                      full streaming, chunked read_file_range, and odd-sized stream_file_range
 //!                      reads to verify that random and streaming reads produce the same bytes.
@@ -62,7 +68,9 @@ use lovelycarve_lib::core::search::global_search::{
     self, GlobalSearchOptions, GlobalSearchParams, GlobalSearchScope, ScanTuning,
 };
 use lovelycarve_lib::core::search::global_search_store;
-use lovelycarve_lib::core::search::keyword::keyword_pattern::normalize_patterns;
+use lovelycarve_lib::core::search::keyword::keyword_pattern::{
+    normalize_patterns, PatternKind, SearchPattern,
+};
 use lovelycarve_lib::core::search::keyword::keyword_search::{describe_issues, MatcherSet};
 use lovelycarve_lib::core::{casework::case_ledger, casework::case_paths};
 use tokio_util::sync::CancellationToken;
@@ -76,6 +84,7 @@ struct Args {
     work_dir: PathBuf,
     keys: Vec<String>,
     regexes: Vec<String>,
+    hexes: Vec<String>,
     codepages: Vec<String>,
     match_case: bool,
     per_file_cap: u32,
@@ -93,6 +102,8 @@ struct Args {
     workers: Option<usize>,
     readers: Option<usize>,
     verify_max_bytes: u64,
+    time_queries: usize,
+    query_keyword: Option<String>,
 }
 
 fn split_list(value: &str) -> Vec<String> {
@@ -114,6 +125,7 @@ fn parse_args() -> anyhow::Result<Args> {
         work_dir,
         keys: Vec::new(),
         regexes: Vec::new(),
+        hexes: Vec::new(),
         codepages: split_list("UTF-8,GBK,UTF-16LE,UTF-16BE"),
         match_case: false,
         per_file_cap: 100,
@@ -131,12 +143,17 @@ fn parse_args() -> anyhow::Result<Args> {
         workers: None,
         readers: None,
         verify_max_bytes: u64::MAX,
+        time_queries: 0,
+        query_keyword: None,
     };
     while let Some(flag) = raw.next() {
         let mut value = |name: &str| raw.next().with_context(|| format!("{name} needs a value"));
         match flag.as_str() {
             "--keys" => args.keys = split_list(&value("--keys")?),
             "--regex" => args.regexes.push(value("--regex")?),
+            "--hex" => args.hexes.push(value("--hex")?),
+            "--time-queries" => args.time_queries = value("--time-queries")?.parse()?,
+            "--query-keyword" => args.query_keyword = Some(value("--query-keyword")?),
             "--codepages" => args.codepages = split_list(&value("--codepages")?),
             "--match-case" => args.match_case = true,
             "--per-file-cap" => args.per_file_cap = value("--per-file-cap")?.parse()?,
@@ -160,7 +177,7 @@ fn parse_args() -> anyhow::Result<Args> {
             other => anyhow::bail!("unknown option {other}\n{usage}"),
         }
     }
-    if args.keys.is_empty() && args.regexes.is_empty() {
+    if args.keys.is_empty() && args.regexes.is_empty() && args.hexes.is_empty() {
         args.keys.push("password".to_string());
     }
     Ok(args)
@@ -534,6 +551,7 @@ fn result_digest(case_dir: &Path, search_id: &str) -> anyhow::Result<()> {
     use sha2::Digest as _;
 
     let mut records = Vec::new();
+    let mut base_records = Vec::new();
     let mut after_seq = None;
     loop {
         let page = global_search_store::page(
@@ -557,19 +575,171 @@ fn result_digest(case_dir: &Path, search_id: &str) -> anyhow::Result<()> {
         for mut record in page.items {
             record.hit_seq = 0;
             records.push(serde_json::to_vec(&record)?);
+            // Builds before match positions serialized the rest alike.
+            record.match_start = None;
+            record.match_chars = None;
+            base_records.push(serde_json::to_vec(&record)?);
         }
     }
-    records.sort();
-    let mut hash = sha2::Sha256::new();
-    for record in &records {
-        hash.update((record.len() as u64).to_le_bytes());
-        hash.update(record);
-    }
+    let digest = |records: &mut Vec<Vec<u8>>| {
+        records.sort();
+        let mut hash = sha2::Sha256::new();
+        for record in records.iter() {
+            hash.update((record.len() as u64).to_le_bytes());
+            hash.update(record);
+        }
+        hex::encode(hash.finalize())
+    };
     println!(
         "digest:  {} records {}",
         records.len(),
-        hex::encode(hash.finalize())
+        digest(&mut records)
     );
+    println!(
+        "digest0: {} records {}",
+        base_records.len(),
+        digest(&mut base_records)
+    );
+    Ok(())
+}
+
+/// Times one query `rounds` times: the fastest and the median run, in milliseconds, and what the
+/// last run returned.
+fn time_query<T>(
+    label: &str,
+    rounds: usize,
+    mut query: impl FnMut() -> anyhow::Result<T>,
+    describe: impl Fn(&T) -> String,
+) -> anyhow::Result<()> {
+    let mut times = Vec::with_capacity(rounds);
+    let mut last = None;
+    for _ in 0..rounds {
+        let started = Instant::now();
+        let result = query()?;
+        times.push(started.elapsed().as_secs_f64() * 1000.0);
+        last = Some(result);
+    }
+    times.sort_by(f64::total_cmp);
+    let median = times[times.len() / 2];
+    let shown = last.as_ref().map(&describe).unwrap_or_default();
+    println!(
+        "query:   {label:<28} min {:>8.2} ms  median {median:>8.2} ms  {shown}",
+        times[0]
+    );
+    Ok(())
+}
+
+/// What the results page asks of a finished search: the first page, the counts by pattern,
+/// pages sorted each way, the files view, filtered pages, the last page and a full export.
+fn time_queries(
+    case_dir: &Path,
+    search_id: &str,
+    rounds: usize,
+    keyword: &str,
+) -> anyhow::Result<()> {
+    use global_search_store::{
+        GlobalSearchDistinct, GlobalSearchHitFilter, GlobalSearchHitSort, GlobalSearchPage,
+        GlobalSearchPageQuery, GlobalSearchPatternRef, GlobalSearchSortKey,
+    };
+    let base = GlobalSearchPageQuery {
+        search_id: search_id.to_string(),
+        skip: 0,
+        limit: 200,
+        keyword: None,
+        distinct: GlobalSearchDistinct::None,
+        after_seq: None,
+        filter: GlobalSearchHitFilter::default(),
+        sort: GlobalSearchHitSort::default(),
+    };
+    let sorted = |key: GlobalSearchSortKey, desc: bool| GlobalSearchHitSort {
+        key: Some(key),
+        desc,
+    };
+    let rows = |page: &GlobalSearchPage| format!("{} rows of {}", page.items.len(), page.total);
+    let page = |query: GlobalSearchPageQuery| {
+        move || global_search_store::page(case_dir, BENCH_IMAGE_ID, &query)
+    };
+    let facets = global_search_store::facets(case_dir, BENCH_IMAGE_ID, search_id)?;
+    let total = facets.total;
+    let first_pattern = facets.patterns.first().map(|facet| GlobalSearchPatternRef {
+        pattern: facet.pattern.clone(),
+        pattern_kind: facet.pattern_kind.clone(),
+    });
+    time_query("page", rounds, page(base.clone()), rows)?;
+    time_query(
+        "facets",
+        rounds,
+        || global_search_store::facets(case_dir, BENCH_IMAGE_ID, search_id),
+        |facets| {
+            format!(
+                "{} hits, {} patterns, {} volumes",
+                facets.total,
+                facets.patterns.len(),
+                facets.volumes.len()
+            )
+        },
+    )?;
+    for (label, key, desc) in [
+        ("sort name", GlobalSearchSortKey::Name, false),
+        ("sort path desc", GlobalSearchSortKey::Path, true),
+        ("sort offset", GlobalSearchSortKey::Offset, false),
+    ] {
+        let query = GlobalSearchPageQuery {
+            sort: sorted(key, desc),
+            ..base.clone()
+        };
+        time_query(label, rounds, page(query), rows)?;
+    }
+    let last = GlobalSearchPageQuery {
+        skip: total.saturating_sub(200),
+        sort: sorted(GlobalSearchSortKey::Path, false),
+        ..base.clone()
+    };
+    time_query("last page, sort path", rounds, page(last), rows)?;
+    let files = GlobalSearchPageQuery {
+        distinct: GlobalSearchDistinct::File,
+        ..base.clone()
+    };
+    time_query("files view", rounds, page(files.clone()), rows)?;
+    let busiest = GlobalSearchPageQuery {
+        sort: sorted(GlobalSearchSortKey::MatchCount, true),
+        ..files
+    };
+    time_query("files view, sort hits", rounds, page(busiest), rows)?;
+    if let Some(pattern) = first_pattern {
+        let filtered = GlobalSearchPageQuery {
+            filter: GlobalSearchHitFilter {
+                patterns: vec![pattern],
+                ..GlobalSearchHitFilter::default()
+            },
+            ..base.clone()
+        };
+        time_query("pattern filter", rounds, page(filtered), rows)?;
+    }
+    let keyword_page = GlobalSearchPageQuery {
+        keyword: Some(keyword.to_string()),
+        ..base.clone()
+    };
+    time_query("keyword filter", rounds, page(keyword_page), rows)?;
+    let export = GlobalSearchPageQuery {
+        limit: u64::MAX,
+        sort: sorted(GlobalSearchSortKey::Path, false),
+        ..base
+    };
+    time_query(
+        "export, sort path",
+        rounds,
+        || {
+            let mut bytes = 0usize;
+            let count =
+                global_search_store::export_rows(case_dir, BENCH_IMAGE_ID, &export, |hit| {
+                    bytes += hit.context_full.len();
+                    Ok(())
+                })?;
+            Ok((count, bytes))
+        },
+        |(count, bytes)| format!("{count} rows, {bytes} context bytes"),
+    )?;
     Ok(())
 }
 
@@ -606,7 +776,11 @@ fn main() -> anyhow::Result<()> {
     }
 
     let options = GlobalSearchOptions {
-        patterns: Vec::new(),
+        patterns: args
+            .hexes
+            .iter()
+            .map(|text| SearchPattern::new(PatternKind::Hex, text.as_str()))
+            .collect(),
         keys: args.keys.clone(),
         regexes: args.regexes.clone(),
         codepages: args.codepages.clone(),
@@ -628,9 +802,10 @@ fn main() -> anyhow::Result<()> {
     let matchers = MatcherSet::build_patterns(&patterns, args.match_case, &encodings)
         .map_err(|issues| anyhow::anyhow!(describe_issues(&patterns, &issues)))?;
     println!(
-        "search:  keys={:?} regexes={:?} codepages={:?} match_case={} per_file_cap={} global_cap={} calc_hash={}",
+        "search:  keys={:?} regexes={:?} hexes={:?} codepages={:?} match_case={} per_file_cap={} global_cap={} calc_hash={}",
         args.keys,
         args.regexes,
+        args.hexes,
         args.codepages,
         args.match_case,
         args.per_file_cap,
@@ -695,6 +870,14 @@ fn main() -> anyhow::Result<()> {
         }
         if args.result_digest {
             result_digest(&case_dir, &search_id)?;
+        }
+        if args.time_queries > 0 {
+            let keyword = args
+                .query_keyword
+                .clone()
+                .or_else(|| patterns.first().map(|pattern| pattern.text.clone()))
+                .unwrap_or_default();
+            time_queries(&case_dir, &search_id, args.time_queries, &keyword)?;
         }
         global_search_store::delete(&case_dir, BENCH_IMAGE_ID, &search_id)?;
     }

@@ -19,8 +19,11 @@
 //! - **Decoded text.** A window is decoded once per text encoding, from a
 //!   character boundary shortly before where its searches resume (UTF-16 at
 //!   even source offsets, GBK at a byte that no character continues
-//!   through), and match spans map back to source bytes through marks every
-//!   [`MARK_EVERY`] characters. GBK widths come from
+//!   through), and match spans map back to source bytes through marks: for
+//!   UTF-16 every [`MARK_EVERY`] characters, for GBK the places the decode is
+//!   split at (after such a byte, near where the searches stop settling and
+//!   every [`GBK_ANCHOR_EVERY`] bytes), so a window without matches is not
+//!   walked character by character. GBK widths come from
 //!   [`crate::core::search::keyword::gbk_units`]. A prefilter of the
 //!   vendored crate's inner literals, encoded for the target encoding, skips
 //!   decoding where none of them occurs.
@@ -34,6 +37,7 @@
 //!   whole source finds it; a longer match of an unbounded regex is cut at
 //!   the end of its window.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use aho_corasick::AhoCorasick;
@@ -185,9 +189,11 @@ pub struct RegexWindow<'a> {
 pub struct RegexScratch {
     text: TextWindow,
     seen: HashSet<(usize, usize, usize)>,
-    /// Per regex, whether its text path in the current encoding is searched
-    /// this window.
-    searched: Vec<bool>,
+    /// Per regex, where its text path in the current encoding resumes and
+    /// stops settling in this window; `None` when it is not searched.
+    planned: Vec<Option<(usize, usize)>>,
+    /// The settle limits of the planned searches, which a GBK decode anchors.
+    limits: Vec<usize>,
 }
 
 impl RegexMatcherSet {
@@ -404,7 +410,8 @@ impl RegexMatcherSet {
         let RegexScratch {
             text,
             seen,
-            searched,
+            planned,
+            limits,
         } = scratch;
         seen.clear();
         for regex in &self.regexes {
@@ -429,21 +436,21 @@ impl RegexMatcherSet {
             cursor.resume[slot] = window.start + resume.min(buffer.len()) as u64;
         }
         for encoding in TEXT_ENCODINGS {
-            // Which regexes search this encoding now, and the earliest place
-            // any of them resumes: decoding starts shortly before it.
-            searched.clear();
+            // Which regexes search this encoding now, from where and up to
+            // where, and the earliest place any of them resumes: decoding
+            // starts shortly before it.
+            planned.clear();
+            limits.clear();
             let mut earliest: Option<usize> = None;
             for regex in &self.regexes {
                 let path = regex
                     .text_paths
                     .iter()
                     .position(|path| path.encoding == encoding);
-                let wanted = path.is_some_and(|path| {
+                let plan = path.and_then(|path| {
                     let slot = regex.text_slot(path);
                     let from = relative(cursor.resume[slot], window.start, buffer.len());
-                    let Some(limit) = settle_limit(window, regex.defer, from) else {
-                        return false;
-                    };
+                    let limit = settle_limit(window, regex.defer, from)?;
                     let prefilter = regex.text_paths[path].prefilter.as_ref();
                     if self.prefilters
                         && prefilter.is_some_and(|prefilter| !prefilter.is_match(&buffer[from..]))
@@ -452,22 +459,23 @@ impl RegexMatcherSet {
                         // starts before the limit.
                         cursor.resume[slot] =
                             window.start + from.max(limit).min(buffer.len()) as u64;
-                        return false;
+                        return None;
                     }
                     earliest = Some(earliest.map_or(from, |earliest| earliest.min(from)));
-                    true
+                    limits.push(limit);
+                    Some((from, limit))
                 });
-                searched.push(wanted);
+                planned.push(plan);
             }
             let Some(earliest) = earliest else {
                 continue;
             };
             let start = decode_start(encoding, buffer, window.start, earliest);
-            text.decode(encoding, buffer, start);
-            for (regex, wanted) in self.regexes.iter().zip(searched.iter()) {
-                if !wanted {
+            text.decode(encoding, buffer, start, limits);
+            for (regex, plan) in self.regexes.iter().zip(planned.iter()) {
+                let Some((from, limit)) = *plan else {
                     continue;
-                }
+                };
                 let Some(path) = regex
                     .text_paths
                     .iter()
@@ -476,10 +484,6 @@ impl RegexMatcherSet {
                     continue;
                 };
                 let slot = regex.text_slot(path);
-                let from = relative(cursor.resume[slot], window.start, buffer.len());
-                let Some(limit) = settle_limit(window, regex.defer, from) else {
-                    continue;
-                };
                 let text_from = text.text_at(buffer, from);
                 let text_limit = if limit > buffer.len() {
                     usize::MAX
@@ -768,24 +772,90 @@ fn gbk_starts_character(byte: u8) -> bool {
     matches!(byte, 0x00..=0x2F | 0x3A..=0x3F)
 }
 
+/// The anchors of a GBK decode of `buffer[start..]` into `out`, ascending,
+/// past `start` and before the end: for each of `limits` and every
+/// [`GBK_ANCHOR_EVERY`] bytes from `start`, the place right after the last
+/// byte before it that no character continues through, if one lies within
+/// [`GBK_ANCHOR_LOOKBACK`] bytes.
+fn gbk_anchors(buffer: &[u8], start: usize, limits: &[usize], out: &mut Vec<usize>) {
+    out.clear();
+    let wanted = (1..)
+        .map(|step| start.saturating_add(step * GBK_ANCHOR_EVERY))
+        .take_while(|&place| place < buffer.len())
+        .chain(
+            limits
+                .iter()
+                .copied()
+                .filter(|&limit| limit > start && limit < buffer.len()),
+        );
+    for place in wanted {
+        let from = place.saturating_sub(GBK_ANCHOR_LOOKBACK).max(start);
+        if let Some(position) = buffer[from..place]
+            .iter()
+            .rposition(|&byte| gbk_starts_character(byte))
+        {
+            out.push(from + position + 1);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out.retain(|&anchor| anchor > start && anchor < buffer.len());
+}
+
+/// Decode `bytes` as the next part of a GBK stream into `text`.
+fn decode_gbk(decoder: &mut encoding_rs::Decoder, bytes: &[u8], text: &mut String, last: bool) {
+    let mut read = 0;
+    loop {
+        let (result, consumed, _) = decoder.decode_to_string(&bytes[read..], text, last);
+        read += consumed;
+        match result {
+            encoding_rs::CoderResult::InputEmpty => break,
+            encoding_rs::CoderResult::OutputFull => {
+                text.reserve(bytes.len() - read + 16);
+            }
+        }
+    }
+}
+
+/// The places at most this many source bytes apart where a GBK decode is
+/// anchored, so that a lookup walks at most about this far.
+const GBK_ANCHOR_EVERY: usize = 16 * 1024;
+/// How far before a place a GBK anchor is looked for.
+const GBK_ANCHOR_LOOKBACK: usize = 4 * 1024;
+
 /// A window decoded for one text encoding, with marks that map text offsets
 /// to source offsets.
 #[derive(Debug, Default)]
 struct TextWindow {
     encoding: Option<SearchEncoding>,
     text: String,
-    /// `(text offset, source offset)` of every [`MARK_EVERY`]th character,
-    /// from the first character to the end of the decoded text.
+    /// `(text offset, source offset)` at character boundaries, ascending,
+    /// from the first character to the end of the decoded text: for UTF-16
+    /// every [`MARK_EVERY`]th character, for GBK the anchors the decode was
+    /// split at (see [`TextWindow::decode`]).
     marks: Vec<(usize, usize)>,
+    /// The character boundary the last lookup walked to: lookups in
+    /// ascending order, as the hits of a window come, go on from there.
+    walked: Cell<(usize, usize)>,
+    /// GBK anchors of the current decode, reused across windows.
+    anchors: Vec<usize>,
 }
 
 impl TextWindow {
-    /// Decode `buffer[start..]` as `encoding`.
-    fn decode(&mut self, encoding: SearchEncoding, buffer: &[u8], start: usize) {
+    /// Decode `buffer[start..]` as `encoding`. A GBK decode is split at
+    /// anchors right after a byte no character continues through (see
+    /// [`gbk_starts_character`]), nothing being pending there: one shortly
+    /// before each of `limits` (where the searches stop settling, which
+    /// their lookups ask about) and one about every [`GBK_ANCHOR_EVERY`]
+    /// bytes. Each anchor is a mark, so marks cost no walk over the
+    /// characters; a lookup walks from the nearest one.
+    fn decode(&mut self, encoding: SearchEncoding, buffer: &[u8], start: usize, limits: &[usize]) {
         self.encoding = Some(encoding);
         self.text.clear();
         self.marks.clear();
-        let source = &buffer[start.min(buffer.len())..];
+        let start = start.min(buffer.len());
+        self.walked.set((0, start));
+        let source = &buffer[start..];
         match encoding {
             SearchEncoding::Utf16Le | SearchEncoding::Utf16Be => {
                 let little_endian = encoding == SearchEncoding::Utf16Le;
@@ -813,27 +883,21 @@ impl TextWindow {
                     .max_utf8_buffer_length(source.len())
                     .unwrap_or(source.len() * 3);
                 self.text.reserve(capacity);
-                let mut read = 0;
-                loop {
-                    let (result, consumed, _) =
-                        decoder.decode_to_string(&source[read..], &mut self.text, true);
-                    read += consumed;
-                    match result {
-                        encoding_rs::CoderResult::InputEmpty => break,
-                        encoding_rs::CoderResult::OutputFull => {
-                            self.text.reserve(source.len() - read + 16);
-                        }
-                    }
+                gbk_anchors(buffer, start, limits, &mut self.anchors);
+                self.marks.push((0, start));
+                let mut decoded = start;
+                for &anchor in &self.anchors {
+                    decode_gbk(
+                        &mut decoder,
+                        &buffer[decoded..anchor],
+                        &mut self.text,
+                        false,
+                    );
+                    self.marks.push((self.text.len(), anchor));
+                    decoded = anchor;
                 }
-                let mut offset = start;
-                let mut units = GbkUnits::new(source);
-                for (count, (position, _)) in self.text.char_indices().enumerate() {
-                    if count % MARK_EVERY == 0 {
-                        self.marks.push((position, offset));
-                    }
-                    offset += units.next().unwrap_or(1);
-                }
-                self.marks.push((self.text.len(), offset.min(buffer.len())));
+                decode_gbk(&mut decoder, &buffer[decoded..], &mut self.text, true);
+                self.marks.push((self.text.len(), buffer.len()));
             }
             SearchEncoding::Ascii | SearchEncoding::Utf8 | SearchEncoding::Raw => {
                 self.marks.push((0, start));
@@ -848,6 +912,10 @@ impl TextWindow {
         let Some(&(mut text, mut source)) = self.marks.get(mark.saturating_sub(1)) else {
             return 0;
         };
+        let (walked_text, walked_source) = self.walked.get();
+        if walked_text > text && walked_text <= position {
+            (text, source) = (walked_text, walked_source);
+        }
         let mut walk = self.walker(buffer, text, source);
         while text < position {
             let Some((width, next_text)) = walk.next() else {
@@ -856,6 +924,7 @@ impl TextWindow {
             source += width;
             text = next_text;
         }
+        self.walked.set((text, source));
         source
     }
 
@@ -866,6 +935,10 @@ impl TextWindow {
         let Some(&(mut text, mut source)) = self.marks.get(mark.saturating_sub(1)) else {
             return 0;
         };
+        let (walked_text, walked_source) = self.walked.get();
+        if walked_source > source && walked_source <= offset {
+            (text, source) = (walked_text, walked_source);
+        }
         let mut walk = self.walker(buffer, text, source);
         while source < offset {
             let Some((width, next_text)) = walk.next() else {
@@ -874,6 +947,7 @@ impl TextWindow {
             source += width;
             text = next_text;
         }
+        self.walked.set((text, source));
         text
     }
 

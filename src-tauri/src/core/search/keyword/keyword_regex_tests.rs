@@ -396,7 +396,7 @@ fn text_marks_map_offsets_through_surrogate_pairs_and_gbk_widths() {
     // a (2 bytes), the emoji (4), then 300 more characters so marks are used.
     let text = format!("a😀b{}", "密".repeat(300));
     let bytes = SearchEncoding::Utf16Le.encode(&text);
-    window.decode(SearchEncoding::Utf16Le, &bytes, 0);
+    window.decode(SearchEncoding::Utf16Le, &bytes, 0, &[]);
     assert_eq!(window.text, text);
     assert_eq!(window.source_at(&bytes, 5), 6); // b
     assert_eq!(window.text_at(&bytes, 6), 5);
@@ -408,12 +408,70 @@ fn text_marks_map_offsets_through_surrogate_pairs_and_gbk_widths() {
 
     let gbk_text = format!("a{}b", "密码".repeat(100));
     let gbk = SearchEncoding::Gbk.encode(&gbk_text);
-    window.decode(SearchEncoding::Gbk, &gbk, 0);
+    window.decode(SearchEncoding::Gbk, &gbk, 0, &[]);
     assert_eq!(window.text, gbk_text);
     let b = gbk_text.len() - 1;
     assert_eq!(window.source_at(&gbk, b), gbk.len() - 1);
     assert_eq!(window.text_at(&gbk, gbk.len() - 1), b);
     assert_eq!(window.text_at(&gbk, 2), 1 + "密".len()); // mid-character
+}
+
+/// Every character boundary of a GBK decode of `buffer[start..]`, walked one
+/// character at a time: `(text offset, source offset)`, the end included.
+fn gbk_boundaries(buffer: &[u8], start: usize) -> Vec<(usize, usize)> {
+    let (text, _) = encoding_rs::GBK.decode_without_bom_handling(&buffer[start..]);
+    let mut units = GbkUnits::new(&buffer[start..]);
+    let mut source = start;
+    let mut boundaries = Vec::new();
+    for (position, _) in text.char_indices() {
+        boundaries.push((position, source));
+        source += units.next().unwrap_or(1);
+    }
+    boundaries.push((text.len(), source));
+    boundaries
+}
+
+#[test]
+fn an_anchored_gbk_decode_maps_like_one_walk_over_every_character() {
+    let mut window = TextWindow::default();
+    let mut state = 0x1234_5678_u32;
+    // Text, GBK and binary runs, and stretches of two-byte characters with
+    // no byte an anchor could follow.
+    let mut data = mixed_data(90_000, 0x0BAD_5EED);
+    data.extend(SearchEncoding::Gbk.encode(&"密码".repeat(5_000)));
+    data.extend((0..20_000).map(|_| xorshift(&mut state) as u8));
+    for (start, limits) in [
+        (0usize, vec![]),
+        (0, vec![40_000, 40_001, 70_000]),
+        (17, vec![data.len() - 300, usize::MAX]),
+        (5_000, vec![104_000, 120_000]),
+    ] {
+        window.decode(SearchEncoding::Gbk, &data, start, &limits);
+        let (expected, _) = encoding_rs::GBK.decode_without_bom_handling(&data[start..]);
+        assert_eq!(window.text, expected, "start {start}");
+        let boundaries = gbk_boundaries(&data, start);
+        for mark in &window.marks {
+            assert!(
+                boundaries.binary_search(mark).is_ok(),
+                "mark {mark:?} is not a boundary"
+            );
+        }
+        assert!(window.marks.len() > 5, "{} marks", window.marks.len());
+        // Lookups in ascending order (as hits come), then out of order.
+        let mut order: Vec<usize> = (0..boundaries.len()).step_by(7).collect();
+        order.extend((0..boundaries.len()).rev().step_by(13));
+        for index in order {
+            let (text, source) = boundaries[index];
+            assert_eq!(window.source_at(&data, text), source, "text {text}");
+            assert_eq!(window.text_at(&data, source), text, "source {source}");
+            // Inside a character: the next character.
+            if let Some(&(next_text, next_source)) = boundaries.get(index + 1) {
+                if next_source > source + 1 {
+                    assert_eq!(window.text_at(&data, source + 1), next_text);
+                }
+            }
+        }
+    }
 }
 
 #[test]
