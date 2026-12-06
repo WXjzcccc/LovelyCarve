@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, nextTick, type App } from 'vue';
 import SearchResultsPanel from './SearchResultsPanel.vue';
+import { requestSearchFocus, requestSearchScope } from '../api';
 import type { GlobalSearchHistoryEntry } from '../../../lib/ipc/search';
 import type { UnlistenFn } from '../../../lib/ipc/events';
 
@@ -215,4 +216,24 @@ it('retries an unreadable history from the landing page', async () => {
   expect(document.body.textContent).not.toContain('还没有搜索记录');
   (document.querySelector('.workspace-start .primary') as HTMLButtonElement).click(); await settle();
   expect(document.querySelector('.workspace-start')?.textContent).toContain('还没有搜索记录');
+});
+
+it('opens on the nodes the file list asks for, input focused, nothing searched', async () => {
+  // The record selected when the history loads does not replace the asked scope.
+  ipc.history.mockResolvedValue([{ ...runningTask, status: 'success', finished_ms: 2, scope_json: '{"partitions":["part:2"],"tags":[],"treeNodes":[]}' }]);
+  requestSearchScope('disk-a', [{ nodeId: 'p0-docs', path: '/docs' }, { nodeId: 'p0-note', path: '/note.txt' }]);
+  await mount();
+  const chips = [...document.querySelectorAll('.query-chip.condition .query-chip-text')].map(chip => chip.textContent);
+  expect(chips).toEqual(['目录 /docs、/note.txt']);
+  expect(document.activeElement).toBe(document.querySelector('.query-input input'));
+  expect(ipc.start).not.toHaveBeenCalled();
+});
+
+it('focuses and selects the query input on request', async () => {
+  await mount();
+  const input = document.querySelector('.query-input input') as HTMLInputElement;
+  input.value = 'password'; input.dispatchEvent(new Event('input')); input.blur(); await settle();
+  requestSearchFocus(); await settle();
+  expect(document.activeElement).toBe(input);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, 8]);
 });

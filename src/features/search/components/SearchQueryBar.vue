@@ -39,6 +39,14 @@
         <button
           type="button"
           class="ui-icon-btn sm"
+          :aria-pressed="probe.open.value"
+          :title="tr('试匹配')"
+          :aria-label="tr('试匹配')"
+          @click="toggleProbe"
+        ><FlaskConical :size="15" /></button>
+        <button
+          type="button"
+          class="ui-icon-btn sm"
           :aria-pressed="search.query.options.matchCase"
           :title="`${tr('区分大小写')} (${shortcutLabel('C')})`"
           :aria-label="tr('区分大小写')"
@@ -90,6 +98,7 @@
       @save-pattern="index => savePatterns([search.query.patterns[index]])"
     />
     <p v-if="errorText" :id="errorId" class="ui-field-error query-error" role="alert"><CircleAlert :size="12" />{{ errorText }}</p>
+    <SearchProbeStrip v-if="probe.open.value" ref="probeStrip" :probe="probe" @close="toggleProbe" />
     <div v-if="running" class="query-progress ui-progress" :class="{ indeterminate: progressPercent === null }" role="progressbar" :aria-label="tr('搜索进度')" :aria-valuenow="progressPercent ?? undefined" aria-valuemin="0" aria-valuemax="100">
       <span :style="progressPercent === null ? undefined : { width: `${progressPercent}%` }"></span>
     </div>
@@ -133,19 +142,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue';
-import { Binary, BookMarked, CaseSensitive, CircleAlert, Loader2, RotateCcw, Search, SlidersHorizontal, Square } from 'lucide-vue-next';
+import { computed, nextTick, ref, useId } from 'vue';
+import { Binary, BookMarked, CaseSensitive, CircleAlert, FlaskConical, Loader2, RotateCcw, Search, SlidersHorizontal, Square } from 'lucide-vue-next';
 import { tr } from '../../../composables/useLocale';
 import type { ImageId } from '../../../lib/ipc/ids';
 import type { SearchPattern, SearchPatternKind, SearchPreset } from '../../../lib/ipc/search';
 import { PATTERN_KINDS, conditionChips, patternKindLabel, resetCondition, type ConditionChip, defaultScope } from '../model/searchQuery';
 import type { useSearchQuery } from '../composables/useSearchQuery';
 import type { useSearchPresets } from '../composables/useSearchPresets';
+import { useSearchProbe } from '../composables/useSearchProbe';
 import type { SearchVolume } from '../composables/useSearchVolumes';
 import { draftPreset, withoutPreset } from '../model/searchPresets';
 import SearchPatternChips from './SearchPatternChips.vue';
 import SearchPresetDialog from './SearchPresetDialog.vue';
 import SearchPresetPopover from './SearchPresetPopover.vue';
+import SearchProbeStrip from './SearchProbeStrip.vue';
 import SearchScopePopover from './SearchScopePopover.vue';
 import { PATTERN_KIND_ICONS } from './patternIcons';
 
@@ -167,6 +178,18 @@ const scopeButton = ref<HTMLElement | null>(null);
 const scopePanel = ref<InstanceType<typeof SearchScopePopover> | null>(null);
 const scopeOpen = ref(false);
 const errorId = useId();
+
+// ── Sample probe ──
+const probe = useSearchProbe({ query: props.search.query, patterns: () => props.search.searchPatterns.value });
+const probeStrip = ref<InstanceType<typeof SearchProbeStrip> | null>(null);
+
+/** Opens the sample strip with its text area focused, or closes it back to the input. */
+async function toggleProbe() {
+  probe.open.value = !probe.open.value;
+  await nextTick();
+  if (probe.open.value) probeStrip.value?.focus();
+  else focusInput();
+}
 
 // ── Presets ──
 const presetButton = ref<HTMLElement | null>(null);

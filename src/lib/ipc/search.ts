@@ -209,6 +209,23 @@ export interface SearchPatternCheck {
 }
 
 /**
+ * One match of a sample probe: the pattern's place in the order `globalSearchCheck` takes, the
+ * characters it covers (code points, end exclusive) and the encodings it was found in.
+ */
+export interface SearchProbeMatch {
+  pattern: number;
+  start: number;
+  end: number;
+  encodings: SearchCodePage[];
+}
+
+/** Result of `global_search_probe`: matches in sample order, cut after 1000. */
+export interface SearchProbeResult {
+  matches: SearchProbeMatch[];
+  truncated: boolean;
+}
+
+/**
  * Deduplication key for paginated hits. A hit whose file has no digest yet stays in its file's
  * group under `md5` and `sha256`.
  */
@@ -330,6 +347,18 @@ export function globalSearchStart(args: {
  */
 export function globalSearchCheck(args: { options: GlobalSearchOptions }): Promise<SearchPatternCheck[]> {
   return invokeCmd<SearchPatternCheck[]>('global_search_check', args);
+}
+
+/**
+ * Match the patterns of a search on a sample text written in each selected encoding that can
+ * write it, with the matchers the scan uses. Patterns that cannot be searched are left out; the
+ * backend refuses a sample over 64 KiB of UTF-8.
+ */
+export function globalSearchProbe(args: {
+  options: GlobalSearchOptions;
+  sample: string;
+}): Promise<SearchProbeResult> {
+  return invokeCmd<SearchProbeResult>('global_search_probe', args);
 }
 
 /**

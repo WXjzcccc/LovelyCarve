@@ -6,9 +6,9 @@ import { useSearchPresets } from '../composables/useSearchPresets';
 import { useSearchQuery } from '../composables/useSearchQuery';
 import SearchQueryBar from './SearchQueryBar.vue';
 
-const ipc = vi.hoisted(() => ({ check: vi.fn(), presets: vi.fn() }));
+const ipc = vi.hoisted(() => ({ check: vi.fn(), presets: vi.fn(), probe: vi.fn() }));
 vi.mock('../../../lib/ipc/search', () => ({
-  globalSearchCheck: ipc.check, searchPresetList: ipc.presets, searchPresetSave: vi.fn(), searchPresetDelete: vi.fn(),
+  globalSearchCheck: ipc.check, globalSearchProbe: ipc.probe, searchPresetList: ipc.presets, searchPresetSave: vi.fn(), searchPresetDelete: vi.fn(),
   searchPresetImport: vi.fn(), searchPresetExport: vi.fn(), searchWordListRead: vi.fn(),
 }));
 vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildren: vi.fn(async () => []), fsSourceLocate: vi.fn() }));
@@ -225,5 +225,36 @@ describe('query bar', () => {
     search.loadRecord(selected.value);
     await settle();
     expect([input().value, chips()]).toEqual(['', ['\\d+', 'x']]);
+  });
+
+  it('matches a sample with the query and marks the matches', async () => {
+    await mount();
+    await type('password');
+    ipc.probe.mockResolvedValue({ matches: [{ pattern: 0, start: 3, end: 11, encodings: ['UTF-8'] }, { pattern: 0, start: 15, end: 23, encodings: ['UTF-8', 'GBK'] }], truncated: false });
+    (document.querySelector('[aria-label="试匹配"]') as HTMLButtonElement).click();
+    await settle();
+    const sample = document.querySelector('.probe-input') as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(sample);
+    sample.value = 'my password is password1';
+    sample.dispatchEvent(new Event('input'));
+    await settle();
+    expect(ipc.probe).not.toHaveBeenCalled();
+    await checked();
+    expect(ipc.probe).toHaveBeenCalledExactlyOnceWith({
+      options: expect.objectContaining({ patterns: [{ kind: 'text', text: 'password' }] }),
+      sample: 'my password is password1',
+    });
+    const marks = () => [...document.querySelectorAll('.probe-backdrop mark')].map(mark => mark.textContent);
+    expect(marks()).toEqual(['password', 'password']);
+    expect(document.querySelector('.probe-total')?.textContent).toBe('2 处匹配');
+    expect(document.querySelector('.probe-pattern')?.textContent).toBe('password2');
+    // A changed sample shows no marks until its own answer.
+    sample.value = 'my password';
+    sample.dispatchEvent(new Event('input'));
+    await settle();
+    expect(marks()).toEqual([]);
+    await press('Escape', {}, sample);
+    expect(document.querySelector('.probe-input')).toBeNull();
+    expect(document.activeElement).toBe(input());
   });
 });

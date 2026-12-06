@@ -172,7 +172,7 @@ pub fn normalize_patterns(
 
 /// The text a pattern runs as: trimmed, and a valid hex pattern written the
 /// one way.
-fn normalized_text(kind: PatternKind, text: &str) -> String {
+pub(super) fn normalized_text(kind: PatternKind, text: &str) -> String {
     let trimmed = text.trim();
     match kind {
         PatternKind::Hex => keyword_hex::parse(trimmed)

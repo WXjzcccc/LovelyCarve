@@ -10,7 +10,8 @@ import { kindLabel, type DiskFsNode as FsNode } from '../model/model';
 import type { HashAlgo } from '../../../lib/ipc/fs/derived';
 import type { FileTag } from '../model/tags';
 import type { useFileSelection } from './useFileSelection';
-import type { ImageId } from '../../../lib/ipc/ids';
+import type { ImageId, NodeId } from '../../../lib/ipc/ids';
+import { searchInKind } from '../model/searchIn';
 
 /** What the row menu's batch actions act on: every visible checked row when it
  *  was opened on a checked row, otherwise only the row it was opened on. */
@@ -28,6 +29,8 @@ export function useFileActions(options: {
   identify: (files: FsNode[]) => Promise<void>;
   setTag: (imageId: ImageId, ids: string[], tag: FileTag | null) => void;
   revealTagColumn: () => void;
+  /** Limits a global search to nodes; absent where the list offers no search. */
+  searchIn?: () => ((items: { nodeId: NodeId; path: string }[]) => void) | undefined;
 }) {
   const { checkedIds, checkedFiles, checkedDirs } = options.selection;
   const { fullPathOf } = options;
@@ -53,6 +56,21 @@ export function useFileActions(options: {
     dirs: targetDirs.value.length,
     bytes: targetFiles.value.reduce((sum, n) => sum + n.size, 0),
   }));
+
+  /** The targets a global search can be limited to, for the menu's entry. */
+  const searchTargets = computed(() => targets.value.filter(node => searchInKind(node) !== null));
+  const searchSummary = computed(() => {
+    if (!options.searchIn?.()) return null;
+    const nodes = searchTargets.value;
+    return { count: nodes.length, kind: nodes.length === 1 ? searchInKind(nodes[0]) : null };
+  });
+
+  function onSearchIn() {
+    const nodes = searchTargets.value;
+    const searchIn = options.searchIn?.();
+    options.closeMenu();
+    if (nodes.length && searchIn) searchIn(nodes.map(node => ({ nodeId: node.id, path: fullPathOf(node) })));
+  }
 
   function copyCurrentPath() {
     void copyText(options.currentPath(), tr("当前目录完整路径"));
@@ -172,5 +190,5 @@ export function useFileActions(options: {
 
   return { targetSummary, copyCurrentPath, onCopyNames, onCopyPaths, onCopyLink, onCopyForensic,
     canExportFile, canExportDir, canHash, canIdentify, canPluginTask, pluginTaskDialog, onPluginTask,
-    onExportFile, onExportDir, onComputeHash, onIdentifyType, onTagPick };
+    onExportFile, onExportDir, onComputeHash, onIdentifyType, onTagPick, searchSummary, onSearchIn };
 }

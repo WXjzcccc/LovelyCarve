@@ -111,7 +111,7 @@
 <script setup lang="ts">
 import { tr } from '../../../composables/useLocale';
 
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { CircleAlert, RefreshCw, PanelLeft, Search } from 'lucide-vue-next';
 import UiTransition from '../../../components/ui/UiTransition.vue';
 import WorkspaceStartState from '../../../components/layout/WorkspaceStartState.vue';
@@ -131,11 +131,12 @@ import { useSearchFacets } from '../composables/useSearchFacets';
 import { useSearchHashes } from '../composables/useSearchHashes';
 import { useSearchVolumes } from '../composables/useSearchVolumes';
 import { useSearchPresets } from '../composables/useSearchPresets';
+import { useSearchRequests } from '../composables/useSearchRequests';
 import { presetText } from '../model/searchPresets';
 import { PATTERN_KIND_ICONS } from './patternIcons';
 import { copyPending, copyText } from '../../../composables/clipboard';
 import { caseLink } from '../../../lib/ipc/cases';
-import { searchOptionsOf, queryOfRecord } from '../model/searchQuery';
+import { searchOptionsOf, queryOfRecord, scopeOfNodes } from '../model/searchQuery';
 import type { GlobalSearchHistoryEntry, GlobalSearchHit, SearchPreset } from '../../../lib/ipc/search';
 import type { FileLocationTarget } from '../../../lib/models/fileLocation';
 import type { ImageId } from '../../../lib/ipc/ids';
@@ -196,6 +197,21 @@ function startWithPreset(preset: SearchPreset) {
   for (const pattern of preset.patterns) search.addPattern(pattern);
   queryBar.value?.focusInput();
 }
+// Other pages ask for a scope (the file list's "search here") or for the input (Ctrl+Shift+F):
+// the draft takes the nodes as its scope and the input is focused, nothing searched yet.
+const requests = useSearchRequests();
+function focusQueryInput() {
+  void nextTick(() => queryBar.value?.focusInput(true));
+}
+watch([() => requests.pendingScope.value, () => props.imageId], () => {
+  const request = requests.takeScope(props.imageId);
+  if (!request) return;
+  search.limitTo(scopeOfNodes(request.items));
+  focusQueryInput();
+}, { immediate: true });
+watch(() => requests.pendingFocus.value, pending => {
+  if (pending && requests.takeFocus()) focusQueryInput();
+}, { immediate: true });
 // Condition chips name partitions: the list is read with the page.
 watch(() => props.imageId, () => void volumes.ensure(), { immediate: true });
 const { exporting, exportResults, exportTask } = useSearchExport({

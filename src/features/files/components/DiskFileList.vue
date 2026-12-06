@@ -22,9 +22,11 @@
         :image-id="imageId"
         :path-stack="stack"
         :exportable="!indexOnly"
+        :searchable="!!searchIn"
         @navigate="onTreeNavigate"
         @open-file="onTreeOpenFile"
         @export="onTreeExport"
+        @search-in="node => searchIn?.(imageId, [{ nodeId: node.id, path: node.path }])"
       /></UiTransition>
       <div class="right-area">
         <FileFilterBar
@@ -115,6 +117,7 @@
       :can-plugin-task="canPluginTask"
       :mount="rowMount"
       :hash-options="HASH_MENU_OPTIONS"
+      :search="searchSummary"
       @tag-pick="onTagPick"
       @open-node="onMenuOpenNode"
       @show-detail="onShowDetail"
@@ -127,6 +130,7 @@
       @compute-hash="onComputeHash"
       @identify-type="onIdentifyType"
       @plugin-task="onPluginTask"
+      @search-in="onSearchIn"
       @copy-names="onCopyNames"
       @copy-paths="onCopyPaths"
       @copy-link="onCopyLink"
@@ -146,6 +150,7 @@
       :recursive="deepsearch"
       :hide-empty-dirs="hideEmptyDirs"
       :index-only="!!indexOnly"
+      :search-kind="searchIn && currentDirectory ? searchInKind({ id: currentDirectory.id, kind: 'dir' }) : null"
       @go-up="goUp"
       @refresh="refresh"
       @toggle-all="toggleAll"
@@ -155,6 +160,7 @@
       @show-columns="columnsOpen = true"
       @copy-path="copyCurrentPath"
       @export-directory="exportCurrentDirectory"
+      @search-in="searchCurrentDirectory"
     />
 
     <FileColumnMenu
@@ -228,6 +234,7 @@ import { projectFileRows } from '../model/clientRows';
 import { activeFilterChips } from '../model/filterChips';
 import { notifyError, notifyInfo } from '../../../composables/useToast';
 import { type FileTag } from '../model/tags';
+import { searchInKind } from '../model/searchIn';
 import { useFileTags } from '../composables/useFileTags';
 import { useEmptyDirFilter } from '../composables/useEmptyDirFilter';
 import {
@@ -273,7 +280,14 @@ type FsNode = DiskFsNode;
 // identify it in devtools.
 defineOptions({ name: 'DiskFileList' });
 
-const props = defineProps<{ imageId: ImageId; indexOnly?: boolean; volumeRevision?: string; activatePreview?: (imageId: ImageId) => boolean }>();
+const props = defineProps<{
+  imageId: ImageId;
+  indexOnly?: boolean;
+  volumeRevision?: string;
+  activatePreview?: (imageId: ImageId) => boolean;
+  /** Opens the global search limited to nodes of the evidence; absent where the list offers no search. */
+  searchIn?: (imageId: ImageId, items: { nodeId: NodeId; path: string }[]) => void;
+}>();
 const { mountTarget, mountFolderRoot } = useUiPreferences();
 
 const {
@@ -989,13 +1003,21 @@ watch(
 
 const { targetSummary, copyCurrentPath, onCopyNames, onCopyPaths, onCopyLink, onCopyForensic,
   canPluginTask, pluginTaskDialog, onPluginTask,
-  onExportFile, onExportDir, onComputeHash, onIdentifyType, onTagPick } = useFileActions({
+  onExportFile, onExportDir, onComputeHash, onIdentifyType, onTagPick, searchSummary, onSearchIn } = useFileActions({
   imageId: () => props.imageId, rows: () => filteredEntries.value,
   node: () => rowMenu.target?.node ?? null, scope: () => rowMenu.target?.scope ?? 'row',
   currentPath: () => currentDirectoryPath.value, fullPathOf, selection, closeMenu: hideMenus,
   exportFile: exportSelectedFile, exportDirectory: exportSelectedDir, digest: digestCheckedFiles, identify: identifyCheckedFiles,
   setTag, revealTagColumn: () => { columnVisible.tag = true; },
+  searchIn: () => (props.searchIn ? items => props.searchIn?.(props.imageId, items) : undefined),
 });
+
+/** The blank area's menu limits a global search to the directory shown. */
+function searchCurrentDirectory() {
+  const directory = currentDirectory.value;
+  hideMenus();
+  if (directory && props.searchIn) props.searchIn(props.imageId, [{ nodeId: directory.id, path: currentDirectoryPath.value }]);
+}
 
 const rowMount = computed(() => ({
   available: !props.indexOnly && rowCanMount.value,

@@ -63,6 +63,23 @@ export function defaultScope(): QueryScope {
   return { mode: 'image', partitions: [], tags: [], tree: [], nameGlob: '', extensions: [], minSize: null, maxSize: null };
 }
 
+/**
+ * The scope of a search limited to some nodes, without file conditions: their partitions when
+ * every one is a partition (`part:N`), else the nodes themselves, each once.
+ */
+export function scopeOfNodes(items: readonly TreeScopeItem[]): QueryScope {
+  const scope = defaultScope();
+  const unique = items.filter((item, index) => items.findIndex(other => other.nodeId === item.nodeId) === index);
+  if (unique.length && unique.every(item => /^part:\d+$/.test(item.nodeId))) {
+    scope.mode = 'partitions';
+    scope.partitions = unique.map(item => item.nodeId);
+  } else if (unique.length) {
+    scope.mode = 'tree';
+    scope.tree = unique.map(item => ({ nodeId: item.nodeId, path: item.path }));
+  }
+  return scope;
+}
+
 export function defaultOptions(): QueryOptions {
   return {
     codepages: [...DEFAULT_CODE_PAGES],

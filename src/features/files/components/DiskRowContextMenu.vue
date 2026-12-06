@@ -64,6 +64,7 @@ import {
   PackageOpen,
   Puzzle,
   ScanSearch,
+  Search,
   Tag as TagIcon,
   X,
 } from 'lucide-vue-next';
@@ -73,6 +74,7 @@ import { compactMenuEntries } from '../../../utils/menuPlacement';
 import type { HashAlgo } from '../../../lib/ipc/fs/derived';
 import { formatBytes, kindLabel, type DiskFsNode } from '../model/model';
 import { FILE_TAGS, TAG_STYLE, type FileTag } from '../model/tags';
+import { searchInLabel, type SearchInKind } from '../model/searchIn';
 import type { FileMenuScope } from '../composables/useFileActions';
 
 /** The menu of a file-list row. Its heading names what the
@@ -89,6 +91,8 @@ const props = defineProps<{
   canPluginTask: boolean;
   mount: { available: boolean; busy: boolean; mounted: boolean; label: string };
   hashOptions: { label: string; algos: HashAlgo[] }[];
+  /** The targets a global search can be limited to; `null` where the list offers no search. */
+  search: { count: number; kind: SearchInKind | null } | null;
 }>();
 const open = defineModel<boolean>('open', { required: true });
 const emit = defineEmits<{
@@ -103,6 +107,7 @@ const emit = defineEmits<{
   'compute-hash': [algos: HashAlgo[]];
   'identify-type': [];
   'plugin-task': [];
+  'search-in': [];
   'copy-names': [];
   'copy-paths': [];
   'copy-link': [];
@@ -191,6 +196,12 @@ const entries = computed<UiContextMenuEntry[]>(() => {
   }
 
   list.push({ kind: 'separator' });
+  if (props.search && props.search.count > 0) {
+    list.push({
+      id: 'search-in', label: searchInLabel(props.search.kind, props.search.count, tr), icon: Search, disabled: offline,
+      title: offlineTitle, action: () => emit('search-in'),
+    });
+  }
   if (files > 0) {
     list.push({
       kind: 'submenu', id: 'hash', icon: Fingerprint, disabled: offline, title: offlineTitle,

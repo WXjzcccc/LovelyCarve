@@ -29,9 +29,7 @@ use crate::core::search::global_search_store::{
     GlobalSearchHitFilter, GlobalSearchHitSort, GlobalSearchMeta, GlobalSearchPage,
     GlobalSearchPageQuery,
 };
-use crate::core::search::keyword::keyword_pattern::{
-    self, PatternCheck, PatternKind, SearchPattern,
-};
+use crate::core::search::keyword::keyword_pattern::{self, PatternKind, SearchPattern};
 use crate::core::search::keyword::keyword_search::MatcherSet;
 use crate::core::search::keyword::keyword_search::SearchEncoding;
 use crate::state::{AppState, GlobalSearchRunState, RunRegistration};
@@ -79,41 +77,6 @@ fn texts_of(patterns: &[SearchPattern], kind: PatternKind) -> Vec<String> {
         .filter(|pattern| pattern.kind == kind)
         .map(|pattern| pattern.text.clone())
         .collect()
-}
-
-/// Check every pattern of a search before it starts, in the order given (`patterns`, then
-/// `keys` as text, then `regexes`): its normalized text, the encodings it is searched in, what
-/// is wrong with it (a code the frontend words, its place, and an English message) and a
-/// suggestion of another kind. `global_search_start` refuses the patterns this marks invalid.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn global_search_check(
-    options: GlobalSearchOptions,
-) -> Result<Vec<PatternCheck>, AppError> {
-    let encodings = global_search::resolve_encodings(&options.codepages)
-        .map_err(|err| AppError::invalid_input(err.to_string()))?;
-    let patterns: Vec<SearchPattern> = options
-        .patterns
-        .iter()
-        .cloned()
-        .chain(
-            options
-                .keys
-                .iter()
-                .map(|text| SearchPattern::new(PatternKind::Text, text.as_str())),
-        )
-        .chain(
-            options
-                .regexes
-                .iter()
-                .map(|text| SearchPattern::new(PatternKind::Regex, text.as_str())),
-        )
-        .collect();
-    let match_case = options.match_case;
-    tokio::task::spawn_blocking(move || {
-        keyword_pattern::check_patterns(&patterns, match_case, &encodings)
-    })
-    .await
-    .map_err(|err| AppError::task_panicked("global_search_check", err))
 }
 
 /// Start global search and return its summary after scanning, including partial results with

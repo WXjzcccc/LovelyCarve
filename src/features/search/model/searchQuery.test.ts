@@ -18,6 +18,7 @@ import {
   resetCondition,
   restoreOptions,
   sameQuery,
+  scopeOfNodes,
   searchOptionsOf,
   type SearchQuery,
 } from './searchQuery';
@@ -177,6 +178,25 @@ describe('search options and records', () => {
     expect(restoreOptions({ codepages: ['GBK', 'EBCDIC'], matchCase: true, perFileCap: -3, globalCap: 50 })).toEqual({
       ...defaultOptions(), codepages: ['GBK'], matchCase: true, globalCap: 50,
     });
+  });
+});
+
+describe('scope of nodes', () => {
+  it('limits a search to partitions when every node is one', () => {
+    expect(scopeOfNodes([{ nodeId: 'part:2', path: '/系统' }, { nodeId: 'part:0', path: '/EFI' }, { nodeId: 'part:2', path: '/系统' }])).toEqual({
+      mode: 'partitions', partitions: ['part:2', 'part:0'], tags: [], tree: [], nameGlob: '', extensions: [], minSize: null, maxSize: null,
+    });
+  });
+
+  it('limits a search to the nodes themselves otherwise', () => {
+    const items = [{ nodeId: 'part:2', path: '/系统' }, { nodeId: 'p2-users', path: '/系统/Users' }];
+    expect(scopeOfNodes(items)).toEqual({
+      mode: 'tree', partitions: [], tags: [], tree: items, nameGlob: '', extensions: [], minSize: null, maxSize: null,
+    });
+  });
+
+  it('keeps the whole evidence without nodes', () => {
+    expect(scopeOfNodes([]).mode).toBe('image');
   });
 });
 

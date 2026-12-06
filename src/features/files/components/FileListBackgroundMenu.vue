@@ -15,9 +15,10 @@
 import { tr } from '../../../composables/useLocale';
 
 import { computed } from 'vue';
-import { ClipboardCopy, Columns3, CornerLeftUp, Folder, FolderDown, ListChecks, ListX, RefreshCw, X } from 'lucide-vue-next';
+import { ClipboardCopy, Columns3, CornerLeftUp, Folder, FolderDown, ListChecks, ListX, RefreshCw, Search, X } from 'lucide-vue-next';
 import UiContextMenu, { type UiContextMenuEntry } from '../../../components/ui/UiContextMenu.vue';
 import { compactMenuEntries } from '../../../utils/menuPlacement';
+import { searchInLabel, type SearchInKind } from '../model/searchIn';
 
 /** The menu of the file list's blank area: the current directory and the view. */
 const props = defineProps<{
@@ -32,6 +33,8 @@ const props = defineProps<{
   recursive: boolean;
   hideEmptyDirs: boolean;
   indexOnly: boolean;
+  /** What a global search limited to the directory searches; `null` where it cannot be. */
+  searchKind: SearchInKind | null;
 }>();
 const open = defineModel<boolean>('open', { required: true });
 const emit = defineEmits<{
@@ -44,6 +47,7 @@ const emit = defineEmits<{
   'show-columns': [];
   'copy-path': [];
   'export-directory': [];
+  'search-in': [];
 }>();
 
 const entries = computed<UiContextMenuEntry[]>(() => {
@@ -76,6 +80,12 @@ const entries = computed<UiContextMenuEntry[]>(() => {
       id: 'export', label: tr('导出此文件夹'), icon: FolderDown, disabled: props.indexOnly,
       title: props.indexOnly ? tr('离线索引 · 需恢复源镜像') : undefined, action: () => emit('export-directory'),
     });
+    if (props.searchKind) {
+      list.push({
+        id: 'search-in', label: searchInLabel(props.searchKind, 1, tr), icon: Search, disabled: props.indexOnly,
+        title: props.indexOnly ? tr('离线索引 · 需恢复源镜像') : undefined, action: () => emit('search-in'),
+      });
+    }
   }
   return compactMenuEntries(list);
 });

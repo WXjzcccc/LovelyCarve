@@ -86,7 +86,7 @@
 <script setup lang="ts">
 import { tr } from '../../../composables/useLocale';
 
-import { ChevronDown, ChevronRight, ClipboardCopy, Copy, Eye, FileDown, FolderDown, FolderOpen, FolderTree, FolderX, List, Loader2 } from 'lucide-vue-next';
+import { ChevronDown, ChevronRight, ClipboardCopy, Copy, Eye, FileDown, FolderDown, FolderOpen, FolderTree, FolderX, List, Loader2, Search } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import { useVirtualList } from '../../../composables/useVirtualList';
 import { useContextMenu } from '../../../composables/useContextMenu';
@@ -98,12 +98,14 @@ import { useCaseContext } from '../../cases/api';
 import { useEmptyDirFilter } from '../composables/useEmptyDirFilter';
 import { useFileTree } from '../composables/useFileTree';
 import type { TreeNodeData, TreeStackFrame } from '../model/fileTree';
+import { searchInKind, searchInLabel } from '../model/searchIn';
 import type { ImageId } from '../../../lib/ipc/ids';
-const props = defineProps<{ imageId: ImageId; pathStack: TreeStackFrame[]; exportable: boolean }>();
+const props = defineProps<{ imageId: ImageId; pathStack: TreeStackFrame[]; exportable: boolean; searchable?: boolean }>();
 const emit = defineEmits<{
   navigate: [stack: TreeStackFrame[]];
   'open-file': [stack: TreeStackFrame[], fileId: string];
   export: [node: { id: string; name: string; kind: string }];
+  'search-in': [node: { id: string; path: string }];
 }>();
 const { activeCase } = useCaseContext();
 const { hideEmptyDirs } = useEmptyDirFilter();
@@ -151,6 +153,13 @@ const menuEntries = computed<UiContextMenuEntry[]>(() => {
       ]
     : [{ id: 'open', label: tr('预览'), icon: Eye, hint: 'Enter', action: () => onRowClick(node) }];
   list.push({ kind: 'separator' });
+  const searchKind = props.searchable ? searchInKind(node) : null;
+  if (searchKind) {
+    list.push({
+      id: 'search-in', label: searchInLabel(searchKind, 1, tr), icon: Search, disabled: !props.exportable,
+      title: exportTitle, action: () => emit('search-in', { id: node.id, path: fullPathOf(node) }),
+    });
+  }
   if (directory || node.kind === 'file') {
     list.push({
       id: 'export', label: directory ? tr('导出文件夹') : tr('导出文件'), icon: directory ? FolderDown : FileDown,

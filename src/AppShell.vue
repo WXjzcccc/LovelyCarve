@@ -108,6 +108,7 @@
             :index-only="imageInfo?.index_only === true"
             :volume-revision="imageInfo?.unlocked_partitions?.map(unlocked => unlocked.id).join(',') ?? ''"
             :activate-preview="activateFilePreview"
+            :search-in="openSearchIn"
           />
           <SearchResultsPanel
             v-else-if="activePanel === 'search-results' && imageId"
@@ -202,9 +203,10 @@ import { useWorkspaceTaskHub } from './app/workspace/useWorkspaceTaskHub';
 import { useTabManager } from './app/workspace/useTabManager';
 import { notifyError } from './composables/useToast';
 import { focusAnalysisResult } from './features/analysis/api';
+import { requestSearchScope } from './features/search/api';
 import type { SettingsSection } from './features/settings/model/types';
 import type { PluginInstallLink } from './lib/ipc/evidenceLinks';
-import type { ImageId } from './lib/ipc/ids';
+import type { ImageId, NodeId } from './lib/ipc/ids';
 
 const { recentCases, clearRecentCases } = useRecentCases();
 const showToolSettings = ref(false);
@@ -323,6 +325,13 @@ function activateFilePreview(previewImageId: ImageId): boolean {
   if (imageId.value !== previewImageId) return false;
   activePanel.value = 'files';
   return true;
+}
+
+/** The file list limits a global search to some of its nodes: the search page opens on them. */
+function openSearchIn(targetImageId: ImageId, items: { nodeId: NodeId; path: string }[]) {
+  if (imageId.value !== targetImageId || !items.length) return;
+  requestSearchScope(targetImageId, items);
+  activePanel.value = 'search-results';
 }
 
 /** Open an evidence item of the active case as its tab, once it is ready. */

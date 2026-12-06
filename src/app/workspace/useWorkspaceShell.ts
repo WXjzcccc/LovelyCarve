@@ -10,6 +10,7 @@ import { useCaseSession } from '../../features/cases/api';
 import { notifyError, notifyInfo } from '../../composables/useToast';
 import type { RecentCase } from '../../features/cases/api';
 import { useBackgroundEvidenceLoads } from './useBackgroundEvidenceLoads';
+import { requestSearchFocus } from '../../features/search/api';
 
 type OpenByPath = (filePath: string, options?: { onBeforeLoad?: () => void; forceImage?: boolean; caseDir?: string }) => Promise<OpenFileOutcome>;
 
@@ -218,6 +219,15 @@ export function useWorkspaceShell(options: WorkspaceShellOptions) {
     );
 
     const ctrl = event.ctrlKey || event.metaKey;
+
+    // Ctrl+Shift+F (⌘⇧F) opens the global search with its input selected, from text fields too.
+    if (ctrl && event.shiftKey && !event.altKey && (event.code === 'KeyF' || event.key.toLowerCase() === 'f')) {
+      if (!sidebarGroups.value.some(group => group.items.some(item => item.id === 'search-results'))) return;
+      event.preventDefault();
+      activePanel.value = 'search-results';
+      requestSearchFocus();
+      return;
+    }
 
     if (ctrl && event.key === 'o') {
       event.preventDefault();

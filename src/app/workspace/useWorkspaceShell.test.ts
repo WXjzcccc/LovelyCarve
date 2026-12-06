@@ -108,6 +108,7 @@ import { useWorkspaceShell } from './useWorkspaceShell';
 import { notifyError } from '../../composables/useToast';
 import { useBcpImport } from '../workflows/useBcpImport';
 import { IpcCommandError } from '../../lib/ipc/client';
+import { useSearchRequests } from '../../features/search/composables/useSearchRequests';
 
 type DragDropEventHandler = (event: { payload: { type: 'enter' | 'over' | 'drop' | 'leave'; paths?: string[] } }) => void | Promise<void>;
 
@@ -216,6 +217,41 @@ describe('useWorkspaceShell case gate', () => {
     expect(onNeedCase).toHaveBeenCalledTimes(1);
     expect(onCaseGateSatisfied).not.toHaveBeenCalled();
     expect(onRequestAddImage).not.toHaveBeenCalled();
+  });
+
+  it('opens the global search with its input on Ctrl+Shift+F, from a text field too, once evidence is open', async () => {
+    const evidence = ref(false);
+    let shell: ReturnType<typeof useWorkspaceShell> | null = null;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const field = document.createElement('input');
+    document.body.appendChild(field);
+    const app: App = createApp(defineComponent({
+      setup() {
+        shell = useWorkspaceShell({ isEvidenceMode: evidence, openByPath: vi.fn(), onNeedCase: vi.fn(), onRequestAddImage: vi.fn() });
+        return () => null;
+      },
+    }));
+    const press = () => {
+      const event = new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+      field.dispatchEvent(event);
+      return event;
+    };
+    try {
+      app.mount(host);
+      await flushMountedDragSetup();
+      const requests = useSearchRequests();
+      requests.takeFocus();
+      expect(press().defaultPrevented).toBe(false);
+      expect([shell!.activePanel.value, requests.takeFocus()]).toEqual(['', false]);
+      evidence.value = true;
+      expect(press().defaultPrevented).toBe(true);
+      expect([shell!.activePanel.value, requests.takeFocus()]).toEqual(['search-results', true]);
+    } finally {
+      app.unmount();
+      host.remove();
+      field.remove();
+    }
   });
 
   it('opens every dropped path and forces image loading for dropped folders', async () => {

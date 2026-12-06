@@ -24,6 +24,7 @@ import {
   restoreOptions,
   sameQuery,
   searchOptionsOf,
+  type QueryScope,
   type SearchQuery,
 } from '../model/searchQuery';
 
@@ -63,6 +64,8 @@ export function useSearchQuery(options: SearchQueryOptions) {
   const flashed = ref<number | null>(null);
   /** The query last loaded or searched: the draft has unsearched changes when it differs. */
   let baseline: SearchQuery | null = null;
+  /** A scope another page asked for holds the draft until it is searched or a record is loaded. */
+  let held = false;
   let disposed = false;
 
   const inputPattern = computed<SearchPattern | null>(() => {
@@ -273,6 +276,7 @@ export function useSearchQuery(options: SearchQueryOptions) {
     const searched = searchOptionsOf(query, patterns);
     baseline = cloneQuery(query);
     baseline.patterns = patterns;
+    held = false;
     storedOptions.value = { ...query.options, codepages: [...query.options.codepages] };
     options.onSearch(searched);
   }
@@ -288,14 +292,22 @@ export function useSearchQuery(options: SearchQueryOptions) {
     editing.value = null;
     editingLabel = null;
     baseline = cloneQuery(loaded);
+    held = false;
   }
 
   function loadRecord(task: GlobalSearchHistoryEntry) {
     loadQuery(queryOfRecord(task));
   }
 
-  /** Whether the draft has changes not yet searched: an empty draft has none. */
+  /** The search is limited to a scope another page asked for, kept over records selected later. */
+  function limitTo(scope: QueryScope) {
+    Object.assign(query.scope, scope);
+    held = true;
+  }
+
+  /** Whether the draft has changes not yet searched: an empty draft has none, a held one has. */
   const pristine = () => {
+    if (held) return false;
     if (!searchPatterns.value.length) return true;
     return baseline !== null && sameQuery(query, baseline, searchPatterns.value);
   };
@@ -317,6 +329,7 @@ export function useSearchQuery(options: SearchQueryOptions) {
   watch(options.imageId, () => {
     Object.assign(query.scope, defaultScope());
     baseline = null;
+    held = false;
   }, { flush: 'sync' });
 
   onScopeDispose(() => {
@@ -330,6 +343,6 @@ export function useSearchQuery(options: SearchQueryOptions) {
     inputPattern, searchPatterns, inputCheck, chipChecks, patternError, fieldErrors, fieldError,
     blockedReason, suggestsHex, action, matchesRecord,
     checkOf, flushChecks, addPattern, commitInput, editChip, removeChip, clearChips, replacePatterns, editLastChip,
-    pasteLines, toggleKind, normalizeInput, submit, loadRecord,
+    pasteLines, toggleKind, normalizeInput, submit, loadRecord, limitTo,
   };
 }
